@@ -60,3 +60,59 @@ def test_small_pipeline_writes_physical_sampling_and_raw_amplitude(tmp_path: Pat
 
     assert (tmp_path / "overview_amplitude_physical.png").exists()
     assert (tmp_path / "overview_phase.png").exists()
+
+
+def test_pipeline_virtual_image_and_fourier_aperture_features(tmp_path: Path):
+    cfg = {
+        "n": 32,
+        "wavelength_m": 532e-9,
+        "pixel_pitch_m": 6.4e-6,
+        "focal_length_m": 0.05,
+        "sample_count": 21,
+        "device": "cpu",
+        "save_raw_complex": True,
+        "save_overview": False,
+        "virtual_image": {
+            "enabled": True,
+            "distance_from_lens_m": 0.03,
+            "output_pixel_pitch_m": 7.0e-6,
+        },
+        "fourier_aperture": {
+            "enabled": True,
+            "diameter_m": 0.0015,
+            "center_x_m": 0.0002,
+            "center_y_m": -0.0001,
+        },
+    }
+    result = run_simulation(cfg, tmp_path)
+    assert result["virtual_image"]["enabled"] is True
+    assert result["fourier_aperture"]["enabled"] is True
+
+    virtual_dir = tmp_path / "virtual_image"
+    assert (virtual_dir / "complex_field.npy").exists()
+    assert (virtual_dir / "amplitude_raw.npy").exists()
+    assert (virtual_dir / "amplitude_float32.tiff").exists()
+    assert (virtual_dir / "phase_raw.npy").exists()
+    assert (virtual_dir / "x_m.npy").exists()
+    with open(virtual_dir / "metadata.json", encoding="utf-8") as f:
+        vm = __import__("json").load(f)
+    assert math.isclose(vm["propagation_distance_m"], -0.03, rel_tol=0.0, abs_tol=1e-15)
+    assert math.isclose(vm["output_pixel_pitch_m"], 7.0e-6, rel_tol=0.0, abs_tol=1e-15)
+
+    filt_dir = tmp_path / "fourier_filter"
+    assert (filt_dir / "mask.npy").exists()
+    assert (filt_dir / "mask.png").exists()
+    assert (filt_dir / "before_filter_complex.npy").exists()
+    assert (filt_dir / "after_filter_complex.npy").exists()
+    with open(filt_dir / "metadata.json", encoding="utf-8") as f:
+        fm = __import__("json").load(f)
+    assert 0.0 < fm["power_transmission"] < 1.0
+
+    with open(tmp_path / "sampling_positions.csv", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[10]["filter_applied"] == "True"
+    assert rows[11]["propagation_branch"] == "fourier_filtered_piecewise_natural"
+    assert rows[20]["propagation_branch"] == "fourier_filtered_piecewise_natural"
+    p10 = float(rows[10]["power_relative_to_input"])
+    assert math.isclose(float(rows[11]["power_relative_to_input"]), p10, rel_tol=2e-5)
+    assert math.isclose(float(rows[20]["power_relative_to_input"]), p10, rel_tol=2e-5)

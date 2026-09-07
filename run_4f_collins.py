@@ -10,8 +10,8 @@ from src.pipeline import run_simulation
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Sample 21 equally spaced planes through an ideal 4F system using "
-            "the Collins/LCT integral with natural physical output sampling."
+            "Sample an ideal 4F system with Collins/LCT, with optional virtual-image "
+            "back propagation and an offset circular Fourier-plane aperture."
         )
     )
     parser.add_argument("--config", default="configs/default.json", help="JSON configuration file")

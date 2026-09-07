@@ -57,3 +57,70 @@ def test_parity_transform_is_discrete_coordinate_inversion():
     for iy in range(n):
         for ix in range(n):
             assert v[iy, ix] == u[(-iy) % n, (-ix) % n]
+
+
+def test_scaled_collins_matches_direct_fixed_grid_for_arbitrary_output_pitch():
+    from src.collins import collins_fixed_grid, collins_scaled_grid
+
+    n = 12
+    wavelength = 532e-9
+    dx_in = 4.0e-6
+    dx_out = 7.5e-6
+    z = 0.037
+    u = _complex_random(n, seed=31)
+    ref, _ = collins_fixed_grid(
+        u,
+        wavelength=wavelength,
+        dx_in=dx_in,
+        dx_out=dx_out,
+        A=1.0,
+        B=z,
+        C=0.0,
+        D=1.0,
+    )
+    got, meta = collins_scaled_grid(
+        u,
+        wavelength=wavelength,
+        dx_in=dx_in,
+        dx_out=dx_out,
+        A=1.0,
+        B=z,
+        C=0.0,
+        D=1.0,
+    )
+    rel = torch.linalg.vector_norm(got - ref) / torch.linalg.vector_norm(ref)
+    assert float(rel) < 2e-5
+    assert math.isclose(meta["dx_out_m"], dx_out, rel_tol=0.0, abs_tol=1e-15)
+
+
+def test_scaled_collins_supports_negative_free_space_propagation():
+    from src.collins import collins_fixed_grid, collins_scaled_grid
+
+    n = 10
+    wavelength = 532e-9
+    dx_in = 5.0e-6
+    dx_out = 8.0e-6
+    z = -0.025
+    u = _complex_random(n, seed=47)
+    ref, _ = collins_fixed_grid(
+        u,
+        wavelength=wavelength,
+        dx_in=dx_in,
+        dx_out=dx_out,
+        A=1.0,
+        B=z,
+        C=0.0,
+        D=1.0,
+    )
+    got, _ = collins_scaled_grid(
+        u,
+        wavelength=wavelength,
+        dx_in=dx_in,
+        dx_out=dx_out,
+        A=1.0,
+        B=z,
+        C=0.0,
+        D=1.0,
+    )
+    rel = torch.linalg.vector_norm(got - ref) / torch.linalg.vector_norm(ref)
+    assert float(rel) < 2e-5

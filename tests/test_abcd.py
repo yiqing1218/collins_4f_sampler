@@ -33,3 +33,20 @@ def test_21_equal_positions_cover_4f_and_include_key_planes():
     assert math.isclose(dz[0], 0.010, abs_tol=1e-15)
     for key in [0.0, f, 2*f, 3*f, 4*f]:
         assert np.any(np.isclose(z, key, atol=1e-15))
+
+
+def test_matrix_from_fourier_plane_to_later_4f_positions():
+    import numpy as np
+    from src.abcd import four_f_matrix_from_fourier_to_z, propagation_matrix, thin_lens_matrix
+
+    f = 0.05
+    I = np.eye(2)
+    assert np.allclose(four_f_matrix_from_fourier_to_z(2*f, f), I)
+    assert np.allclose(
+        four_f_matrix_from_fourier_to_z(3*f, f),
+        thin_lens_matrix(f) @ propagation_matrix(f),
+    )
+    assert np.allclose(
+        four_f_matrix_from_fourier_to_z(4*f, f),
+        propagation_matrix(f) @ thin_lens_matrix(f) @ propagation_matrix(f),
+    )

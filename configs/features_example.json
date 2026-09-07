@@ -1,0 +1,23 @@
+{
+  "n": 1000,
+  "wavelength_m": 5.32e-07,
+  "pixel_pitch_m": 2e-06,
+  "focal_length_m": 0.05,
+  "sample_count": 21,
+  "device": "auto",
+  "save_raw_complex": true,
+  "save_overview": true,
+  "display_amplitude_max": null,
+  "virtual_image": {
+    "enabled": true,
+    "distance_from_lens_m": 0.05,
+    "output_pixel_pitch_m": null
+  },
+  "fourier_aperture": {
+    "enabled": true,
+    "diameter_m": 0.004,
+    "center_x_m": 0.0,
+    "center_y_m": 0.0,
+    "downstream_sampling_mode": "natural"
+  }
+}

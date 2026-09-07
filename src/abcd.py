@@ -49,3 +49,24 @@ def sample_positions(f_m: float, count: int = 21) -> np.ndarray:
     if int(count) < 2:
         raise ValueError("count must be >= 2")
     return np.linspace(0.0, 4.0 * float(f_m), int(count), dtype=np.float64)
+
+
+def four_f_matrix_from_fourier_to_z(z_m: float, f_m: float, tol: float = 1e-12) -> np.ndarray:
+    """ABCD matrix from the Fourier plane (z=2f) to a later 4F position.
+
+    The supported interval is 2f <= z <= 4f. At z=3f the returned state is
+    immediately after lens 2, matching :func:`four_f_matrix_at_z`.
+    """
+    z = float(z_m)
+    f = float(f_m)
+    if f <= 0.0:
+        raise ValueError("focal length must be positive")
+    if z < 2.0 * f - tol or z > 4.0 * f + tol:
+        raise ValueError("z must lie inside [2f, 4f]")
+    z = min(max(z, 2.0 * f), 4.0 * f)
+
+    P = propagation_matrix
+    L = thin_lens_matrix(f)
+    if z < 3.0 * f - tol:
+        return P(z - 2.0 * f)
+    return P(z - 3.0 * f) @ L @ P(f)

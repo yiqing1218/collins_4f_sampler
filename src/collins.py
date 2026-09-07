@@ -198,3 +198,140 @@ def collins_fixed_grid(
     integral = (K @ g @ K.transpose(0, 1)) * (float(dx_in) ** 2)
     out = qout * integral / (1j * wl * float(B))
     return out, meta
+
+
+def _next_pow2_at_least(value: int) -> int:
+    value = int(value)
+    if value <= 1:
+        return 1
+    return 1 << (value - 1).bit_length()
+
+
+def _centered_scaled_dft_1d(x: torch.Tensor, alpha: float, dim: int) -> torch.Tensor:
+    """Evaluate sum_n x[n] exp(-i 2pi alpha (n-c)(m-c)) for m=0..N-1.
+
+    Bluestein's chirp-convolution identity gives O(N log N) complexity and
+    works for arbitrary real ``alpha`` (including negative propagation B).
+    """
+    dim = dim if dim >= 0 else x.ndim + dim
+    n = int(x.shape[dim])
+    if n <= 0:
+        raise ValueError("transform dimension must be non-empty")
+    complex_dtype = _complex_dtype_for(x)
+    real_dtype = torch.float64 if complex_dtype == torch.complex128 else torch.float32
+    device = x.device
+    a = float(alpha)
+
+    idx = torch.arange(n, device=device, dtype=real_dtype) - (n // 2)
+    chirp = torch.exp((-1j * math.pi * a) * (idx * idx)).to(complex_dtype)
+    shape = [1] * x.ndim
+    shape[dim] = n
+    chirp_b = chirp.reshape(shape)
+    x_chirped = x.to(complex_dtype) * chirp_b
+
+    mfft = _next_pow2_at_least(2 * n - 1)
+    pad_shape = list(x.shape)
+    pad_shape[dim] = mfft
+    x_pad = torch.zeros(pad_shape, dtype=complex_dtype, device=device)
+    sl = [slice(None)] * x.ndim
+    sl[dim] = slice(0, n)
+    x_pad[tuple(sl)] = x_chirped
+
+    b = torch.zeros(mfft, dtype=complex_dtype, device=device)
+    k = torch.arange(n, device=device, dtype=real_dtype)
+    vals = torch.exp((1j * math.pi * a) * (k * k)).to(complex_dtype)
+    b[:n] = vals
+    if n > 1:
+        b[-(n - 1):] = vals[1:].flip(0)
+    b_shape = [1] * x.ndim
+    b_shape[dim] = mfft
+    b = b.reshape(b_shape)
+
+    conv = torch.fft.ifft(torch.fft.fft(x_pad, dim=dim) * torch.fft.fft(b, dim=dim), dim=dim)
+    out = conv[tuple(sl)] * chirp_b
+    return out
+
+
+def centered_scaled_fft2_physical(u: torch.Tensor, *, dx_in: float, dx_out: float, wavelength: float, B: float) -> torch.Tensor:
+    """Continuous-FT samples on an arbitrary centered uniform output grid.
+
+    Computes the Collins Fourier kernel
+        integral u(x1,y1) exp[-i 2pi (x1*x2+y1*y2)/(lambda B)] dx1 dy1
+    where x1 uses ``dx_in`` and x2 uses ``dx_out``.
+    """
+    if u.ndim != 2 or u.shape[-1] != u.shape[-2]:
+        raise ValueError("u must have shape [N,N]")
+    wl = float(wavelength)
+    Bin = float(B)
+    dxi = float(dx_in)
+    dxo = float(dx_out)
+    if wl <= 0.0 or dxi <= 0.0 or dxo <= 0.0 or Bin == 0.0:
+        raise ValueError("wavelength/dx must be positive and B must be nonzero")
+    alpha = dxi * dxo / (wl * Bin)
+    y = _centered_scaled_dft_1d(u, alpha, dim=-1)
+    y = _centered_scaled_dft_1d(y, alpha, dim=-2)
+    return y * (dxi ** 2)
+
+
+def collins_scaled_grid(
+    u: torch.Tensor,
+    *,
+    wavelength: float,
+    dx_in: float,
+    dx_out: float,
+    A: float,
+    B: float,
+    C: float,
+    D: float,
+    b_epsilon: float = 1e-12,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    """Collins/LCT propagation to a caller-selected physical output pitch.
+
+    Unlike :func:`collins_natural_grid`, this uses a Bluestein scaled Fourier
+    transform, so the output grid need not satisfy the single-FFT natural
+    sampling relation. It remains differentiable in PyTorch.
+    """
+    if u.ndim != 2 or u.shape[-1] != u.shape[-2]:
+        raise ValueError("u must have shape [N,N]")
+    n = int(u.shape[-1])
+    wl = float(wavelength)
+    dxi = float(dx_in)
+    dxo = float(dx_out)
+    if wl <= 0.0 or dxi <= 0.0 or dxo <= 0.0:
+        raise ValueError("wavelength and pixel pitches must be positive")
+    Bf = float(B)
+    if abs(Bf) <= b_epsilon:
+        if abs(A - 1.0) < 1e-9 and abs(D - 1.0) < 1e-9 and abs(C) < 1e-9 and math.isclose(dxi, dxo, rel_tol=0.0, abs_tol=1e-15):
+            out = u.clone()
+        elif abs(A + 1.0) < 1e-9 and abs(D + 1.0) < 1e-9 and abs(C) < 1e-9 and math.isclose(dxi, dxo, rel_tol=0.0, abs_tol=1e-15):
+            out = parity_transform(u)
+        else:
+            raise NotImplementedError("general B=0 scaled LCT is not implemented")
+        return out, {
+            "A": float(A), "B_m": Bf, "C_per_m": float(C), "D": float(D),
+            "dx_in_m": dxi, "dx_out_m": dxo, "field_width_m": n * dxo,
+            "coordinate_orientation": 1.0,
+        }
+
+    real_dtype = torch.float64 if u.dtype == torch.complex128 else torch.float32
+    complex_dtype = _complex_dtype_for(u)
+    device = u.device
+    x1 = centered_coordinates(n, dxi, device, real_dtype)
+    x2 = centered_coordinates(n, dxo, device, real_dtype)
+    X1, Y1 = torch.meshgrid(x1, x1, indexing="xy")
+    X2, Y2 = torch.meshgrid(x2, x2, indexing="xy")
+    qin = torch.exp(1j * (math.pi * float(A) / (wl * Bf)) * (X1 * X1 + Y1 * Y1)).to(complex_dtype)
+    qout = torch.exp(1j * (math.pi * float(D) / (wl * Bf)) * (X2 * X2 + Y2 * Y2)).to(complex_dtype)
+    integral = centered_scaled_fft2_physical(
+        u.to(complex_dtype) * qin,
+        dx_in=dxi,
+        dx_out=dxo,
+        wavelength=wl,
+        B=Bf,
+    )
+    out = qout * integral / (1j * wl * Bf)
+    return out, {
+        "A": float(A), "B_m": Bf, "C_per_m": float(C), "D": float(D),
+        "dx_in_m": dxi, "dx_out_m": dxo, "field_width_m": n * dxo,
+        "coordinate_orientation": 1.0,
+    }

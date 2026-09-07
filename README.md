@@ -1,25 +1,43 @@
-# Collins 4F complex-field sampler — physical-coordinate version
+# Collins 4F Complex-Field Sampler
 
-Simulates an ideal 4F system at 21 equally spaced axial positions using an ABCD/Collins LCT model.
+Physical-coordinate-aware 4F simulation using Collins/LCT propagation.
 
-Key defaults: 1000×1000, 532 nm, 2 µm input pitch, f=50 mm, zero input phase, z=0:10:200 mm.
+New optional features:
 
-Important changes in this version:
+1. **Virtual-image back propagation** from the field immediately after lens 1 using a negative free-space Collins transform.
+2. **Offset circular Fourier-plane aperture** at `z=2f`, followed by piecewise propagation from the filtered Fourier field.
 
-- The input phase is identically zero (plane wave phase).
-- Quantitative amplitude is never normalized and is saved as float32 NPY and float32 TIFF.
-- PNG amplitude previews use one shared linear display scale across all 21 planes; no log and no per-plane normalization.
-- Every B≠0 plane uses the natural single-FFT Collins sampling
-  `dx_out = wavelength*abs(B)/(N*dx_in)`.
-- Physical x coordinates are stored in `coordinates/*_x_m.npy`.
-- `sampling_positions.csv` reports the per-plane pixel pitch, sampled physical window and power.
-- `overview_amplitude_physical.png` uses a common millimetre canvas for all planes.
+The default 4F system uses `f=50 mm`, plane input phase, no per-frame amplitude normalization, and stores raw complex/amplitude/phase arrays with physical coordinates.
 
-Run:
+Run the baseline:
 
 ```bash
-pip install -r requirements.txt
 python run_4f_collins.py --config configs/default.json --out outputs/default
 ```
 
-See `README_CN.md` for the full physical interpretation and output description.
+Run both new features:
+
+```bash
+python run_4f_collins.py --config configs/features_example.json --out outputs/features
+```
+
+Key configuration:
+
+```json
+"virtual_image": {
+  "enabled": true,
+  "distance_from_lens_m": 0.05,
+  "output_pixel_pitch_m": null
+},
+"fourier_aperture": {
+  "enabled": true,
+  "diameter_m": 0.004,
+  "center_x_m": 0.0,
+  "center_y_m": 0.0,
+  "downstream_sampling_mode": "natural"
+}
+```
+
+`natural` is the robust default downstream sampling mode after the hard Fourier-plane aperture. `matched_unfiltered` is available only when the Collins sampling-risk criterion is safe; otherwise the program raises an error rather than silently producing aliased fields.
+
+See `README_CN.md` for the full physical and numerical explanation.
