@@ -84,3 +84,40 @@ def save_physical_amplitude_overview(
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=170, bbox_inches="tight")
     plt.close(fig)
+
+
+def save_physical_intensity_overview(
+    intensity_paths: Sequence[Path],
+    widths_mm: Sequence[float],
+    labels: Sequence[str],
+    display_max_w_per_m2: float,
+    path: Path,
+    columns: int = 7,
+) -> None:
+    """Render every plane on one physical millimetre scale using W/m^2 data."""
+    import matplotlib.pyplot as plt
+
+    max_width = float(max(widths_mm))
+    half = 0.5 * max_width
+    rows = int(math.ceil(len(intensity_paths) / float(columns)))
+    fig, axes = plt.subplots(rows, columns, figsize=(2.35 * columns, 2.45 * rows), squeeze=False)
+    for ax in axes.ravel():
+        ax.set_xlim(-half, half)
+        ax.set_ylim(-half, half)
+        ax.set_aspect("equal")
+        ax.axis("off")
+    for ax, intensity_path, width, label in zip(axes.ravel(), intensity_paths, widths_mm, labels):
+        intensity = np.load(intensity_path)
+        hw = 0.5 * float(width)
+        ax.imshow(
+            intensity, cmap="gray", origin="lower", extent=(-hw, hw, -hw, hw),
+            vmin=0.0, vmax=float(display_max_w_per_m2),
+        )
+        ax.set_xlim(-half, half)
+        ax.set_ylim(-half, half)
+        ax.set_title(f"{label}\nFOV={width:.3f} mm", fontsize=7)
+        ax.axis("off")
+    fig.tight_layout(pad=0.35)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=170, bbox_inches="tight")
+    plt.close(fig)

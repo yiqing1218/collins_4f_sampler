@@ -11,7 +11,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "Sample an ideal 4F system with Collins/LCT, with optional virtual-image "
-            "back propagation and an offset circular Fourier-plane aperture."
+            "back propagation, movable circular aperture, and ASM reference comparison."
         )
     )
     parser.add_argument("--config", default="configs/default.json", help="JSON configuration file")

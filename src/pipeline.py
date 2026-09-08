@@ -11,11 +11,12 @@ import numpy as np
 import torch
 
 from .abcd import (
+    four_f_matrix_between_z,
     four_f_matrix_at_z,
-    four_f_matrix_from_fourier_to_z,
     propagation_matrix,
     sample_positions,
 )
+from .asm import angular_spectrum_propagate, thin_lens_phase
 from .collins import collins_natural_grid, collins_scaled_grid, fixed_grid_sampling_risk, natural_output_pitch
 from .input_field import make_initial_field
 from .io_utils import (
@@ -25,6 +26,7 @@ from .io_utils import (
     save_gray_png16,
     save_overview_uint16,
     save_physical_amplitude_overview,
+    save_physical_intensity_overview,
 )
 from .optics import circular_aperture_mask
 
@@ -114,15 +116,156 @@ def _save_branch_field(
     u_np, amp, phase = _field_arrays(u)
     p = f"{prefix}_" if prefix else ""
     amp_path = directory / f"{p}amplitude_raw.npy"
+    intensity_path = directory / f"{p}intensity_raw.npy"
     phase_path = directory / f"{p}phase_raw.npy"
     np.save(amp_path, amp)
+    np.save(intensity_path, np.square(amp, dtype=np.float32))
     np.save(phase_path, phase)
     save_float32_tiff(amp, directory / f"{p}amplitude_float32.tiff")
+    save_float32_tiff(np.square(amp, dtype=np.float32), directory / f"{p}intensity_float32.tiff")
     if save_complex:
         np.save(directory / f"{p}complex_field.npy", u_np)
     x = (np.arange(u.shape[-1], dtype=np.float64) - (u.shape[-1] // 2)) * float(dx_m)
     np.save(directory / f"{p}x_m.npy", x)
     return amp_path, phase_path, float(amp.max()), _power(amp, dx_m)
+
+
+def _pad_centered_field(u: torch.Tensor, factor: int) -> torch.Tensor:
+    """Zero-pad a square field symmetrically for optional ASM guard bands."""
+    factor = int(factor)
+    if factor < 1:
+        raise ValueError("ASM padding_factor must be >= 1")
+    if factor == 1:
+        return u.clone()
+    n = int(u.shape[-1])
+    padded_n = n * factor
+    start = (padded_n - n) // 2
+    out = torch.zeros((padded_n, padded_n), dtype=u.dtype, device=u.device)
+    out[start:start + n, start:start + n] = u
+    return out
+
+
+def _crop_centered_field(u: torch.Tensor, n: int) -> torch.Tensor:
+    start = (int(u.shape[-1]) - int(n)) // 2
+    return u[start:start + n, start:start + n].clone()
+
+
+def _run_asm_4f_comparison(
+    *,
+    u0: torch.Tensor,
+    positions: np.ndarray,
+    n: int,
+    wavelength_m: float,
+    dx_m: float,
+    focal_length_m: float,
+    aperture_enabled: bool,
+    aperture_z_m: float,
+    aperture_diameter_m: float,
+    aperture_center_x_m: float,
+    aperture_center_y_m: float,
+    padding_factor: int,
+    propagation_model: str,
+    out_dir: Path,
+    collins_image: np.ndarray,
+) -> dict[str, Any]:
+    """Run ASM-lens-ASM-lens-ASM on a fixed grid and save a direct end-plane check."""
+    asm_dir = out_dir / "asm_comparison"
+    complex_dir = asm_dir / "complex_field"
+    amp_dir = asm_dir / "amplitude_raw"
+    intensity_dir = asm_dir / "intensity_raw"
+    phase_dir = asm_dir / "phase_raw"
+    coord_dir = asm_dir / "coordinates"
+    for directory in [complex_dir, amp_dir, intensity_dir, phase_dir, coord_dir]:
+        directory.mkdir(parents=True, exist_ok=True)
+
+    u = _pad_centered_field(u0, padding_factor)
+    padded_n = int(u.shape[-1])
+    lens = thin_lens_phase(
+        padded_n,
+        wavelength_m=wavelength_m,
+        dx_m=dx_m,
+        focal_length_m=focal_length_m,
+        device=u.device,
+        dtype=u.dtype,
+    )
+    aperture_mask = None
+    if aperture_enabled:
+        aperture_mask = circular_aperture_mask(
+            padded_n,
+            dx_m=dx_m,
+            diameter_m=aperture_diameter_m,
+            center_x_m=aperture_center_x_m,
+            center_y_m=aperture_center_y_m,
+            device=u.device,
+            dtype=torch.float32,
+        ).to(dtype=u.dtype)
+
+    targets = {round(float(z), 14): idx for idx, z in enumerate(positions)}
+    f1_z = round(float(focal_length_m), 14)
+    f2_z = round(3.0 * float(focal_length_m), 14)
+    events = {0.0, f1_z, f2_z, round(4.0 * float(focal_length_m), 14)}
+    events.update(round(float(z), 14) for z in positions)
+    if aperture_enabled:
+        events.add(round(float(aperture_z_m), 14))
+    current_z = 0.0
+    asm_fields: dict[int, np.ndarray] = {}
+    tol = 1e-12
+    for event_z in sorted(events):
+        if event_z < current_z - tol:
+            raise RuntimeError("ASM event ordering is invalid")
+        if event_z > current_z + tol:
+            u = angular_spectrum_propagate(
+                u, wavelength_m=wavelength_m, dx_m=dx_m, distance_m=event_z - current_z,
+                model=propagation_model,
+            )
+        current_z = event_z
+        if abs(event_z - f1_z) <= tol or abs(event_z - f2_z) <= tol:
+            u = u * lens
+        if aperture_enabled and abs(event_z - round(float(aperture_z_m), 14)) <= tol:
+            u = u * aperture_mask
+        target_index = targets.get(round(event_z, 14))
+        if target_index is not None:
+            field = _crop_centered_field(u, n)
+            field_np, amplitude, phase = _field_arrays(field)
+            stem = _stem(target_index, positions[target_index])
+            np.save(complex_dir / f"{stem}.npy", field_np)
+            np.save(amp_dir / f"{stem}.npy", amplitude)
+            np.save(intensity_dir / f"{stem}.npy", np.square(amplitude, dtype=np.float32))
+            np.save(phase_dir / f"{stem}.npy", phase)
+            np.save(coord_dir / f"{stem}_x_m.npy", (np.arange(n, dtype=np.float64) - (n // 2)) * dx_m)
+            asm_fields[target_index] = field_np
+
+    image_index = len(positions) - 1
+    asm_image = asm_fields[image_index]
+    collins = np.asarray(collins_image, dtype=np.complex64)
+    overlap = np.sum(np.conj(collins) * asm_image, dtype=np.complex128)
+    global_phase_rad = float(np.angle(overlap))
+    # Minimize ||U_Collins - exp(i*phi) U_ASM||.  With
+    # overlap=<U_Collins, U_ASM>, the optimum is phi=-arg(overlap).
+    asm_phase_aligned = asm_image * np.exp(-1j * global_phase_rad)
+    difference = collins - asm_phase_aligned
+    collins_power = _power(np.abs(collins).astype(np.float32), dx_m)
+    asm_power = _power(np.abs(asm_image).astype(np.float32), dx_m)
+    comparison = {
+        "enabled": True,
+        "method": "ASM-lens_phase-ASM-lens_phase-ASM",
+        "propagation_model": propagation_model,
+        "padding_factor": int(padding_factor),
+        "fixed_grid_pixel_pitch_m": float(dx_m),
+        "fixed_grid_field_width_m": float(n * dx_m),
+        "comparison_plane": "image_plane_z_4f",
+        "global_phase_alignment_rad": global_phase_rad,
+        "relative_complex_l2_error_after_global_phase_alignment": float(
+            np.linalg.norm(difference.ravel()) / np.linalg.norm(collins.ravel())
+        ),
+        "collins_image_total_power_w": collins_power,
+        "asm_image_total_power_w": asm_power,
+        "power_ratio_asm_over_collins": asm_power / collins_power if collins_power > 0.0 else float("nan"),
+        "note": "Only one global phase is removed for complex-field comparison; neither field nor intensity is amplitude-normalized.",
+    }
+    with open(asm_dir / "comparison.json", "w", encoding="utf-8") as fh:
+        json.dump(comparison, fh, indent=2, ensure_ascii=False)
+    return comparison
 
 
 def _write_branch_png(directory: Path, amp_path: Path, phase_path: Path, display_max: float, prefix: str = "") -> None:
@@ -152,12 +295,17 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     amp_png_dir = out_dir / "amplitude_png"
     amp_raw_dir = out_dir / "amplitude_raw"
     amp_tif_dir = out_dir / "amplitude_float32_tiff"
+    intensity_raw_dir = out_dir / "intensity_raw"
+    intensity_tif_dir = out_dir / "intensity_float32_tiff"
     phase_png_dir = out_dir / "phase_png"
     phase_raw_dir = out_dir / "phase_raw"
     complex_dir = out_dir / "complex_field"
     coord_dir = out_dir / "coordinates"
     input_dir = out_dir / "input"
-    for d in [amp_png_dir, amp_raw_dir, amp_tif_dir, phase_png_dir, phase_raw_dir, complex_dir, coord_dir, input_dir]:
+    for d in [
+        amp_png_dir, amp_raw_dir, amp_tif_dir, intensity_raw_dir, intensity_tif_dir,
+        phase_png_dir, phase_raw_dir, complex_dir, coord_dir, input_dir,
+    ]:
         d.mkdir(parents=True, exist_ok=True)
 
     n = int(cfg.get("n", 1000))
@@ -168,6 +316,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     save_raw_complex = bool(cfg.get("save_raw_complex", True))
     save_overview = bool(cfg.get("save_overview", True))
     requested_display_max = cfg.get("display_amplitude_max", None)
+    input_total_power_w = float(cfg.get("input_total_power_w", 1.0e-3))
     device = resolve_device(cfg.get("device", "auto"))
 
     virtual_cfg = dict(cfg.get("virtual_image", {}) or {})
@@ -175,11 +324,14 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     virtual_distance = float(virtual_cfg.get("distance_from_lens_m", f))
     virtual_dx_cfg = virtual_cfg.get("output_pixel_pitch_m", None)
 
-    aperture_cfg = dict(cfg.get("fourier_aperture", {}) or {})
+    # ``fourier_aperture`` remains a compatible configuration name.  Its
+    # optional position_z_m turns it into a general movable spatial aperture.
+    aperture_cfg = dict(cfg.get("circular_aperture", cfg.get("fourier_aperture", {})) or {})
     aperture_enabled = bool(aperture_cfg.get("enabled", False))
     aperture_diameter = float(aperture_cfg.get("diameter_m", 2.0e-3))
     aperture_cx = float(aperture_cfg.get("center_x_m", 0.0))
     aperture_cy = float(aperture_cfg.get("center_y_m", 0.0))
+    aperture_z = float(aperture_cfg.get("position_z_m", 2.0 * f))
     aperture_downstream_sampling = str(aperture_cfg.get("downstream_sampling_mode", "natural")).lower()
     if aperture_downstream_sampling not in {"natural", "matched_unfiltered"}:
         raise ValueError("fourier_aperture.downstream_sampling_mode must be natural or matched_unfiltered")
@@ -188,18 +340,37 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         raise ValueError("n must be >= 32")
     if wl <= 0 or dx0 <= 0 or f <= 0:
         raise ValueError("wavelength, pixel pitch and focal length must be positive")
+    if input_total_power_w <= 0.0 or not math.isfinite(input_total_power_w):
+        raise ValueError("input_total_power_w must be finite and positive")
     if count < 2:
         raise ValueError("sample_count must be >= 2")
     if virtual_enabled and virtual_distance <= 0.0:
         raise ValueError("virtual_image.distance_from_lens_m must be positive")
     if aperture_enabled and aperture_diameter <= 0.0:
         raise ValueError("fourier_aperture.diameter_m must be positive")
+    if aperture_enabled and not (0.0 <= aperture_z <= 4.0 * f):
+        raise ValueError("fourier_aperture.position_z_m must lie inside [0, 4f]")
 
-    intensity, initial_phase, u0 = make_initial_field(n, device=device)
+    asm_cfg = dict(cfg.get("asm_comparison", {}) or {})
+    asm_enabled = bool(asm_cfg.get("enabled", False))
+    asm_padding_factor = int(asm_cfg.get("padding_factor", 1))
+    asm_propagation_model = str(asm_cfg.get("propagation_model", "exact")).lower()
+    if asm_enabled and asm_padding_factor < 1:
+        raise ValueError("asm_comparison.padding_factor must be >= 1")
+    if asm_enabled and asm_propagation_model not in {"exact", "paraxial"}:
+        raise ValueError("asm_comparison.propagation_model must be 'exact' or 'paraxial'")
+
+    relative_intensity, initial_phase, u0 = make_initial_field(n, device=device)
+    relative_power = float(torch.sum(relative_intensity.to(torch.float64)).item() * (dx0 ** 2))
+    irradiance_scale = input_total_power_w / relative_power
+    intensity = relative_intensity * irradiance_scale
+    u0 = u0 * math.sqrt(irradiance_scale)
     input_intensity = intensity.detach().cpu().numpy().astype(np.float32, copy=False)
     input_amplitude = np.sqrt(input_intensity, dtype=np.float32)
     input_phase_np = initial_phase.detach().cpu().numpy().astype(np.float32, copy=False)
     np.save(input_dir / "initial_intensity.npy", input_intensity)
+    np.save(input_dir / "initial_intensity_w_per_m2.npy", input_intensity)
+    np.save(input_dir / "initial_pattern_relative_intensity.npy", relative_intensity.detach().cpu().numpy().astype(np.float32))
     np.save(input_dir / "initial_amplitude.npy", input_amplitude)
     np.save(input_dir / "initial_phase.npy", input_phase_np)
     save_float32_tiff(input_amplitude, input_dir / "initial_amplitude_float32.tiff")
@@ -209,11 +380,13 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     positions = sample_positions(f, count=count)
     rows: list[dict[str, Any]] = []
     amp_paths: list[Path] = []
+    intensity_paths: list[Path] = []
     phase_paths: list[Path] = []
     labels: list[str] = []
     widths_mm: list[float] = []
     global_amp_max = 0.0
     input_power = _power(input_amplitude, dx0)
+    image_plane_field: np.ndarray | None = None
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -225,39 +398,47 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         u_lens1, lens1_meta, _ = _direct_input_to_z(u0, f, f, wl, dx0)
         lens1_dx = float(lens1_meta["dx_out_m"])
 
-    # Cache and filter the Fourier plane once. It becomes the source for every
-    # downstream filtered plane, preventing cumulative propagation error.
-    u_fourier_before = None
-    u_fourier_after = None
-    fourier_dx = natural_output_pitch(n, dx0, wl, f)
+    # Cache and filter the configured aperture plane once.  It becomes the
+    # source for every downstream plane, preventing cumulative propagation
+    # error even when the aperture is not located at the Fourier plane.
+    u_aperture_before = None
+    u_aperture_after = None
+    aperture_dx = natural_output_pitch(n, dx0, wl, f)
     filter_info: dict[str, Any] = {"enabled": aperture_enabled}
     filter_amp_paths: list[tuple[Path, Path, str]] = []
     if aperture_enabled:
         filter_dir = out_dir / "fourier_filter"
         filter_dir.mkdir(parents=True, exist_ok=True)
-        u_fourier_before, fourier_meta, _ = _direct_input_to_z(u0, 2.0 * f, f, wl, dx0)
-        fourier_dx = float(fourier_meta["dx_out_m"])
+        u_aperture_before, aperture_meta, _ = _direct_input_to_z(u0, aperture_z, f, wl, dx0)
+        aperture_dx = float(aperture_meta["dx_out_m"])
+        if asm_enabled:
+            required_asm_padding = int(math.ceil(aperture_dx / dx0 - 1e-12))
+            if asm_padding_factor < required_asm_padding:
+                raise ValueError(
+                    "asm_comparison.padding_factor is too small to represent the Collins aperture-plane "
+                    f"field of view (need >= {required_asm_padding}, got {asm_padding_factor})."
+                )
         mask = circular_aperture_mask(
             n,
-            dx_m=fourier_dx,
+            dx_m=aperture_dx,
             diameter_m=aperture_diameter,
             center_x_m=aperture_cx,
             center_y_m=aperture_cy,
             device=device,
             dtype=torch.float32,
         )
-        u_fourier_after = u_fourier_before * mask.to(dtype=u_fourier_before.dtype)
+        u_aperture_after = u_aperture_before * mask.to(dtype=u_aperture_before.dtype)
         np.save(filter_dir / "mask.npy", mask.detach().cpu().numpy().astype(np.float32))
         save_gray_png16((mask.detach().cpu().numpy().astype(np.uint16) * 65535), filter_dir / "mask.png")
         before_amp, before_phase, before_max, before_power = _save_branch_field(
-            filter_dir, u_fourier_before, dx_m=fourier_dx, save_complex=True, prefix="before_filter"
+            filter_dir, u_aperture_before, dx_m=aperture_dx, save_complex=True, prefix="before_filter"
         )
         after_amp, after_phase, after_max, after_power = _save_branch_field(
-            filter_dir, u_fourier_after, dx_m=fourier_dx, save_complex=True, prefix="after_filter"
+            filter_dir, u_aperture_after, dx_m=aperture_dx, save_complex=True, prefix="after_filter"
         )
         # Short aliases are convenient for downstream analysis scripts.
-        np.save(filter_dir / "before_filter_complex.npy", u_fourier_before.detach().cpu().numpy().astype(np.complex64))
-        np.save(filter_dir / "after_filter_complex.npy", u_fourier_after.detach().cpu().numpy().astype(np.complex64))
+        np.save(filter_dir / "before_filter_complex.npy", u_aperture_before.detach().cpu().numpy().astype(np.complex64))
+        np.save(filter_dir / "after_filter_complex.npy", u_aperture_after.detach().cpu().numpy().astype(np.complex64))
         filter_amp_paths.extend([
             (before_amp, before_phase, "before_filter"),
             (after_amp, after_phase, "after_filter"),
@@ -268,8 +449,12 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
             "diameter_m": aperture_diameter,
             "center_x_m": aperture_cx,
             "center_y_m": aperture_cy,
-            "fourier_plane_pixel_pitch_m": fourier_dx,
-            "fourier_plane_field_width_m": n * fourier_dx,
+            "position_z_m": aperture_z,
+            "position_z_mm": aperture_z * 1e3,
+            "aperture_plane_pixel_pitch_m": aperture_dx,
+            "aperture_plane_field_width_m": n * aperture_dx,
+            "fourier_plane_pixel_pitch_m": aperture_dx if abs(aperture_z - 2.0 * f) <= 1e-12 else None,
+            "fourier_plane_field_width_m": n * aperture_dx if abs(aperture_z - 2.0 * f) <= 1e-12 else None,
             "power_before": before_power,
             "power_after": after_power,
             "power_transmission": after_power / before_power if before_power > 0 else float("nan"),
@@ -283,60 +468,60 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         zf = float(z)
         M_total = four_f_matrix_at_z(zf, f)
         A, B, C, D = (float(M_total[0, 0]), float(M_total[0, 1]), float(M_total[1, 0]), float(M_total[1, 1]))
-        filter_applied = bool(aperture_enabled and zf >= 2.0 * f - 1e-12)
+        filter_applied = bool(aperture_enabled and zf >= aperture_z - 1e-12)
 
         _sync(device)
         t0 = time.perf_counter()
         if not filter_applied:
             u, meta, _ = _direct_input_to_z(u0, zf, f, wl, dx0)
             branch = "direct_input_collins"
-        elif abs(zf - 2.0 * f) <= 1e-12:
-            assert u_fourier_after is not None
-            u = u_fourier_after.clone()
-            target_dx = fourier_dx
+        elif abs(zf - aperture_z) <= 1e-12:
+            assert u_aperture_after is not None
+            u = u_aperture_after.clone()
+            target_dx = aperture_dx
             meta = {
                 "dx_out_m": target_dx,
                 "field_width_m": n * target_dx,
             }
-            branch = "fourier_filtered_piecewise_natural"
+            branch = "aperture_filtered_piecewise_natural"
         else:
-            assert u_fourier_after is not None
-            M_seg = four_f_matrix_from_fourier_to_z(zf, f)
+            assert u_aperture_after is not None
+            M_seg = four_f_matrix_between_z(aperture_z, zf, f)
             As, Bs, Cs, Ds = (float(M_seg[0, 0]), float(M_seg[0, 1]), float(M_seg[1, 0]), float(M_seg[1, 1]))
             if aperture_downstream_sampling == "natural":
                 # The hard Fourier-plane aperture breaks the single global ABCD
                 # system.  A fresh natural-grid Collins transform is numerically
                 # stable and power-preserving for each downstream segment.
                 u, meta = collins_natural_grid(
-                    u_fourier_after,
+                    u_aperture_after,
                     wavelength=wl,
-                    dx_in=fourier_dx,
+                    dx_in=aperture_dx,
                     A=As,
                     B=Bs,
                     C=Cs,
                     D=Ds,
                 )
-                branch = "fourier_filtered_piecewise_natural"
+                branch = "aperture_filtered_piecewise_natural"
             else:
                 target_dx = _target_dx_from_input(n, zf, f, wl, dx0)
-                risk = fixed_grid_sampling_risk(n, fourier_dx, target_dx, wl, Bs)
+                risk = fixed_grid_sampling_risk(n, aperture_dx, target_dx, wl, Bs)
                 if risk > 1.0:
                     raise ValueError(
                         f"matched_unfiltered Collins sampling is unsafe at z={zf*1e3:.1f} mm "
                         f"(risk={risk:.3f} > 1). Use downstream_sampling_mode='natural'."
                     )
                 u, meta = collins_scaled_grid(
-                    u_fourier_after,
+                    u_aperture_after,
                     wavelength=wl,
-                    dx_in=fourier_dx,
+                    dx_in=aperture_dx,
                     dx_out=target_dx,
                     A=As,
                     B=Bs,
                     C=Cs,
                     D=Ds,
                 )
-                branch = "fourier_filtered_piecewise_matched"
-            u = u * _carrier_like(u, wl, zf - 2.0 * f)
+                branch = "aperture_filtered_piecewise_matched"
+            u = u * _carrier_like(u, wl, zf - aperture_z)
         _sync(device)
         latency_ms = (time.perf_counter() - t0) * 1e3
 
@@ -346,14 +531,19 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         stem = _stem(idx, zf)
 
         amp_npy = amp_raw_dir / f"{stem}.npy"
+        intensity_npy = intensity_raw_dir / f"{stem}.npy"
         phase_npy = phase_raw_dir / f"{stem}.npy"
         np.save(amp_npy, amplitude)
+        np.save(intensity_npy, np.square(amplitude, dtype=np.float32))
         np.save(phase_npy, phase)
         x_coords = (np.arange(n, dtype=np.float64) - (n // 2)) * dx_out
         np.save(coord_dir / f"{stem}_x_m.npy", x_coords)
         save_float32_tiff(amplitude, amp_tif_dir / f"{stem}.tiff")
+        save_float32_tiff(np.square(amplitude, dtype=np.float32), intensity_tif_dir / f"{stem}.tiff")
         if save_raw_complex:
             np.save(complex_dir / f"{stem}.npy", u_np)
+        if idx == count - 1:
+            image_plane_field = u_np.copy()
 
         amp_max = float(amplitude.max())
         global_amp_max = max(global_amp_max, amp_max)
@@ -363,6 +553,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         labels.append(f"{1e3*zf:.0f} mm\n{label}")
         widths_mm.append(width_mm)
         amp_paths.append(amp_npy)
+        intensity_paths.append(intensity_npy)
         phase_paths.append(phase_npy)
 
         rows.append({
@@ -493,42 +684,77 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
             display_max,
             out_dir / "overview_amplitude_physical.png",
         )
+        save_physical_intensity_overview(
+            intensity_paths,
+            widths_mm,
+            labels,
+            display_max ** 2,
+            out_dir / "overview_intensity_physical.png",
+        )
+
+    asm_info: dict[str, Any] = {"enabled": False}
+    if asm_enabled:
+        assert image_plane_field is not None
+        asm_info = _run_asm_4f_comparison(
+            u0=u0,
+            positions=positions,
+            n=n,
+            wavelength_m=wl,
+            dx_m=dx0,
+            focal_length_m=f,
+            aperture_enabled=aperture_enabled,
+            aperture_z_m=aperture_z,
+            aperture_diameter_m=aperture_diameter,
+            aperture_center_x_m=aperture_cx,
+            aperture_center_y_m=aperture_cy,
+            padding_factor=asm_padding_factor,
+            propagation_model=asm_propagation_model,
+            out_dir=out_dir,
+            collins_image=image_plane_field,
+        )
 
     peak_mem_mb = None
     if device.type == "cuda":
         peak_mem_mb = float(torch.cuda.max_memory_allocated(device) / (1024.0 ** 2))
 
     summary = {
-        "method": "physical Collins/LCT 4F with optional negative virtual-image propagation and Fourier-plane aperture",
+        "method": "physical Collins/LCT 4F with optional negative virtual-image propagation and movable circular aperture",
         "sampling_mode": (
             "natural_fft_collins"
             if not aperture_enabled
-            else f"natural_fft_collins_plus_fourier_filter_{aperture_downstream_sampling}"
+            else f"natural_fft_collins_plus_movable_aperture_{aperture_downstream_sampling}"
         ),
         "input_phase": "plane_zero_phase",
         "n": n,
         "wavelength_m": wl,
         "input_pixel_pitch_m": dx0,
         "input_field_width_m": n * dx0,
+        "input_total_power_w": input_total_power_w,
+        "measured_input_total_power_w": input_power,
+        "input_irradiance_scale_w_per_m2_per_relative_unit": irradiance_scale,
+        "intensity_units": "W/m^2",
+        "amplitude_units": "sqrt(W/m^2)",
         "focal_length_m": f,
         "total_4f_length_m": 4.0 * f,
         "sample_count": count,
         "sample_spacing_m": float(positions[1] - positions[0]),
-        "fourier_plane_pixel_pitch_m": fourier_dx,
-        "fourier_plane_field_width_m": n * fourier_dx,
+        "fourier_plane_pixel_pitch_m": natural_output_pitch(n, dx0, wl, f),
+        "fourier_plane_field_width_m": n * natural_output_pitch(n, dx0, wl, f),
         "amplitude_data_normalized": False,
         "amplitude_png_log_scale": False,
         "amplitude_png_shared_linear_display_max": display_max,
         "amplitude_png_display_scale_source": display_scale_source,
         "quantitative_amplitude_outputs": ["amplitude_raw/*.npy", "amplitude_float32_tiff/*.tiff"],
+        "quantitative_intensity_outputs": ["intensity_raw/*.npy", "intensity_float32_tiff/*.tiff"],
         "virtual_image": virtual_info,
         "fourier_aperture": filter_info,
+        "asm_comparison": asm_info,
         "device": str(device),
         "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
         "peak_cuda_memory_mb": peak_mem_mb,
         "global_phase_note": "Known free-space longitudinal carriers exp(i*k*z) are included. Constant material phase from physical lens center thickness is not modeled.",
         "lens_plane_convention": "Samples at z=f and z=3f are immediately after the ideal thin-lens action.",
-        "filter_note": "When enabled, the circular aperture is applied at z=2f. Every downstream plane is computed directly from that filtered Fourier field (not cumulatively). Natural Collins sampling is the robust default; matched-unfiltered scaling is allowed only when its sampling-risk criterion is <=1.",
+        "filter_note": "When enabled, the circular aperture is applied at its configured position_z_m. Every downstream plane is computed directly from that filtered field (not cumulatively). Natural Collins sampling is the robust default; matched-unfiltered scaling is allowed only when its sampling-risk criterion is <=1.",
     }
     with open(out_dir / "summary.json", "w", encoding="utf-8") as f_json:
         json.dump(summary, f_json, indent=2, ensure_ascii=False)

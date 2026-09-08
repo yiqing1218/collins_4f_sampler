@@ -70,3 +70,20 @@ def four_f_matrix_from_fourier_to_z(z_m: float, f_m: float, tol: float = 1e-12) 
     if z < 3.0 * f - tol:
         return P(z - 2.0 * f)
     return P(z - 3.0 * f) @ L @ P(f)
+
+
+def four_f_matrix_between_z(start_z_m: float, end_z_m: float, f_m: float) -> np.ndarray:
+    """Return the forward 4F ABCD matrix between two axial planes.
+
+    Both planes follow :func:`four_f_matrix_at_z`'s convention: when a plane
+    coincides with a thin lens, it is immediately *after* that lens.  This
+    makes an aperture at a lens plane unambiguous: the lens acts first and the
+    aperture acts on the resulting field.
+    """
+    start = float(start_z_m)
+    end = float(end_z_m)
+    if end < start:
+        raise ValueError("end_z_m must be greater than or equal to start_z_m")
+    m_start = four_f_matrix_at_z(start, f_m)
+    m_end = four_f_matrix_at_z(end, f_m)
+    return m_end @ np.linalg.inv(m_start)

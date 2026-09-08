@@ -50,3 +50,19 @@ def test_matrix_from_fourier_plane_to_later_4f_positions():
         four_f_matrix_from_fourier_to_z(4*f, f),
         propagation_matrix(f) @ thin_lens_matrix(f) @ propagation_matrix(f),
     )
+
+
+def test_matrix_between_arbitrary_4f_planes_accounts_for_lenses_crossed():
+    from src.abcd import four_f_matrix_between_z
+
+    f = 0.05
+    # 75 mm -> 125 mm crosses no lens, so it is just 50 mm free space.
+    assert np.allclose(
+        four_f_matrix_between_z(0.075, 0.125, f),
+        propagation_matrix(0.05),
+    )
+    # 75 mm -> 175 mm crosses lens 2 at 150 mm.
+    assert np.allclose(
+        four_f_matrix_between_z(0.075, 0.175, f),
+        propagation_matrix(0.025) @ thin_lens_matrix(f) @ propagation_matrix(0.075),
+    )

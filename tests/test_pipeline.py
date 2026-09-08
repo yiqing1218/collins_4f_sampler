@@ -59,6 +59,7 @@ def test_small_pipeline_writes_physical_sampling_and_raw_amplitude(tmp_path: Pat
     assert float(rows[10]["field_width_mm"]) != float(rows[0]["field_width_mm"])
 
     assert (tmp_path / "overview_amplitude_physical.png").exists()
+    assert (tmp_path / "overview_intensity_physical.png").exists()
     assert (tmp_path / "overview_phase.png").exists()
 
 
@@ -111,8 +112,50 @@ def test_pipeline_virtual_image_and_fourier_aperture_features(tmp_path: Path):
     with open(tmp_path / "sampling_positions.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert rows[10]["filter_applied"] == "True"
-    assert rows[11]["propagation_branch"] == "fourier_filtered_piecewise_natural"
-    assert rows[20]["propagation_branch"] == "fourier_filtered_piecewise_natural"
+    assert rows[11]["propagation_branch"] == "aperture_filtered_piecewise_natural"
+    assert rows[20]["propagation_branch"] == "aperture_filtered_piecewise_natural"
     p10 = float(rows[10]["power_relative_to_input"])
     assert math.isclose(float(rows[11]["power_relative_to_input"]), p10, rel_tol=2e-5)
     assert math.isclose(float(rows[20]["power_relative_to_input"]), p10, rel_tol=2e-5)
+
+
+def test_aperture_can_be_placed_at_an_arbitrary_axial_position_and_blocks_complex_field(tmp_path: Path):
+    cfg = {
+        "n": 32,
+        "wavelength_m": 532e-9,
+        "pixel_pitch_m": 6.4e-6,
+        "focal_length_m": 0.05,
+        "sample_count": 21,
+        "device": "cpu",
+        "save_raw_complex": True,
+        "save_overview": False,
+        "input_total_power_w": 2.0e-3,
+        "fourier_aperture": {
+            "enabled": True,
+            "position_z_m": 0.075,
+            "diameter_m": 0.0015,
+            "center_x_m": 0.0002,
+            "center_y_m": -0.0001,
+        },
+        "asm_comparison": {"enabled": True, "padding_factor": 21},
+    }
+    result = run_simulation(cfg, tmp_path)
+
+    assert result["input_total_power_w"] == 2.0e-3
+    assert result["intensity_units"] == "W/m^2"
+    assert result["fourier_aperture"]["position_z_m"] == 0.075
+    assert result["asm_comparison"]["enabled"] is True
+
+    with open(tmp_path / "sampling_positions.csv", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[7]["filter_applied"] == "False"  # z = 70 mm, before the aperture
+    assert rows[8]["filter_applied"] == "True"   # z = 80 mm, after the aperture
+    assert math.isclose(float(rows[0]["total_power"]), 2.0e-3, rel_tol=2e-5)
+
+    filt_dir = tmp_path / "fourier_filter"
+    mask = np.load(filt_dir / "mask.npy")
+    after = np.load(filt_dir / "after_filter_complex.npy")
+    assert np.array_equal(after[mask == 0], np.zeros(np.count_nonzero(mask == 0), dtype=after.dtype))
+
+    assert (tmp_path / "intensity_raw" / "20_z0200.0mm.npy").exists()
+    assert (tmp_path / "asm_comparison" / "comparison.json").exists()

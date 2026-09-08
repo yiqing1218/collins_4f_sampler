@@ -7,6 +7,7 @@
   "device": "auto",
   "save_raw_complex": true,
   "save_overview": true,
+  "input_total_power_w": 0.001,
   "display_amplitude_max": null,
   "virtual_image": {
     "enabled": true,
@@ -15,9 +16,15 @@
   },
   "fourier_aperture": {
     "enabled": true,
+    "position_z_m": 0.075,
     "diameter_m": 0.004,
     "center_x_m": 0.0,
     "center_y_m": 0.0,
     "downstream_sampling_mode": "natural"
+  },
+  "asm_comparison": {
+    "enabled": true,
+    "padding_factor": 12,
+    "propagation_model": "exact"
   }
 }
