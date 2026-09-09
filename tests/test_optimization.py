@@ -11,6 +11,54 @@ from src.optimization_io import (
     save_checkpoint_atomic,
     save_optimization_outputs,
 )
+from src.optimization import (
+    amplitude_mse_loss,
+    run_hologram_optimization,
+    validate_optimization_config,
+)
+
+
+def make_smoke_config(mode: str, *, iterations: int = 20) -> dict:
+    return {
+        "n": 32,
+        "wavelength_m": 532e-9,
+        "pixel_pitch_m": 8e-6,
+        "padding_factor": 1,
+        "device": "cpu",
+        "target": {},
+        "illumination": {},
+        "optimization": {
+            "mode": mode,
+            "iterations": iterations,
+            "learning_rate": 0.5,
+            "momentum": 0.0,
+            "weight_decay": 0.0,
+            "seed": 13,
+            "phase_initialization": "random",
+            "power_weight": 0.05,
+            "target_gain": 1.0,
+            "checkpoint_interval": 10,
+            "display_percentile": 99.0,
+            "log_interval": 0,
+        },
+        "real_image": {
+            "distance_m": 0.04,
+            "propagation_model": "paraxial",
+        },
+        "eyepiece": {
+            "distance_from_slm_m": 0.08,
+            "focal_length_m": 0.05,
+            "pixel_pitch_m": 8e-6,
+        },
+        "pupil": {
+            "eye_relief_m": 0.02,
+            "diameter_m": 64e-6,
+            "center_x_m": 0.0,
+            "center_y_m": 0.0,
+            "pixel_pitch_m": 8e-6,
+        },
+        "virtual_image": {"pixel_pitch_m": 8e-6},
+    }
 
 
 def test_target_defaults_to_repository_chart():
@@ -118,3 +166,51 @@ def test_final_output_writer_preserves_quantitative_arrays(tmp_path: Path):
     )
     assert (tmp_path / "config_used.json").exists()
     assert (tmp_path / "summary.json").exists()
+
+
+def test_amplitude_loss_uses_absolute_intensity_without_peak_normalization():
+    target = torch.tensor([[1.0, 0.25]], dtype=torch.float32)
+    exact = torch.tensor([[1.0, 0.25]], dtype=torch.float32)
+    dim = torch.tensor([[0.25, 0.0625]], dtype=torch.float32)
+
+    exact_loss = amplitude_mse_loss(exact, target)
+    dim_loss = amplitude_mse_loss(dim, target)
+
+    assert float(exact_loss) == pytest.approx(0.0, abs=1e-10)
+    assert float(dim_loss) > 0.0
+
+
+def test_virtual_mode_rejects_real_image_outside_eyepiece_focal_length():
+    config = make_smoke_config("virtual_custom")
+    config["real_image"]["distance_m"] = 0.02
+    config["eyepiece"]["distance_from_slm_m"] = 0.08
+    config["eyepiece"]["focal_length_m"] = 0.05
+
+    with pytest.raises(ValueError, match="inside the eyepiece focal length"):
+        validate_optimization_config(config)
+
+
+@pytest.mark.parametrize("mode", ["real_asm", "virtual_custom"])
+def test_short_sgd_run_reduces_loss_and_writes_outputs(tmp_path: Path, mode: str):
+    config = make_smoke_config(mode, iterations=20)
+    output = tmp_path / mode
+
+    result = run_hologram_optimization(config, output)
+
+    assert result["mode"] == mode
+    assert result["optimizer"] == "torch.optim.SGD"
+    assert result["final_loss"] < result["initial_loss"]
+    assert result["iterations"] == 20
+    assert (output / "hologram" / "phase_raw.npy").exists()
+    assert (output / "reconstruction" / "complex_field.npy").exists()
+    assert (output / "reconstruction" / "intensity_raw.npy").exists()
+    assert (output / "target" / "intensity_raw.npy").exists()
+    assert (output / "loss_history.csv").exists()
+    assert (output / "config_used.json").exists()
+    assert (output / "summary.json").exists()
+    assert (output / "checkpoints" / "iteration_0010.npz").exists()
+    assert (output / "checkpoints" / "iteration_0020.npz").exists()
+
+    intensity = np.load(output / "reconstruction" / "intensity_raw.npy")
+    assert intensity.shape == (32, 32)
+    assert np.isfinite(intensity).all()
