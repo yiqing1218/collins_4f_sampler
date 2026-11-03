@@ -378,3 +378,6 @@
 /outputs/features/summary.json
 /outputs/features/virtual_image/x_m.npy
 /outputs/features_movable_asm_final/
+
+# Reproducible OL runs are regenerated from versioned code/configuration.
+/outputs/ol_*/

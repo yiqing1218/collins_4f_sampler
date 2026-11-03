@@ -1,0 +1,30 @@
+{
+  "n": 64,
+  "padding_factor": 16,
+  "pixel_pitch_m": 0.000008,
+  "output_pixel_pitch_m": 0.00004,
+  "device": "auto",
+  "wavelengths_m": [0.000000638, 0.000000532, 0.00000045],
+  "methods": ["fresnel_fft", "asm_exact", "collins"],
+  "optimization": {
+    "iterations": 300, "learning_rate": 500.0, "momentum": 0.9,
+    "seed": 13, "record_every": 30, "target_gain": 0.1, "power_weight": 0.05
+  },
+  "optics": {
+    "eyepiece_z_m": 0.08, "real_image_z_m": 0.04, "eye_relief_m": 0.1,
+    "pupil_diameter_m": 0.0025,
+    "eyepiece": {"focal_length_m": 0.05, "clear_diameter_m": 0.0025}
+  },
+  "figure2": {"targets": [{"demo": "chart"}, {"demo": "rings"}]},
+  "figure3": {
+    "target": {"demo": "chart"}, "phase_method": "asm_exact",
+    "focal_lengths_m": [0.05, 0.06, 0.08],
+    "aberrations": [
+      {"label": "Ideal", "coefficients_m": {}},
+      {"label": "Coma (80 nm RMS)", "coefficients_m": {"coma_x": 0.00000008}},
+      {"label": "Spherical (80 nm RMS)", "coefficients_m": {"spherical": 0.00000008}}
+    ]
+  },
+  "figure4": {"scene": {}, "depths_m": [0.12, 0.2, 0.3]},
+  "plot": {"width_mm": 178, "dpi": 300}
+}

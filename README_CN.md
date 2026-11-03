@@ -1,5 +1,9 @@
 # Collins 4F 复振幅沿程采样器（任意位置圆孔 + ASM 对照版）
 
+## OL 图 2、3、4 的实验功能
+
+新增 `run_ol_figures.py`：三种传播方法的重建/耗时/质量比较、不同目镜放大率与像差扫描、RGBD 多深度全息图优化与重对焦。原有入口保留。运行 `python run_ol_figures.py --config configs/ol_figures_demo.json --out outputs/ol_demo`，具体输入约定、参数、模块职责与验证方法见 [docs/OL_FIGURES.md](docs/OL_FIGURES.md)。内置数据仅用于合成演示。
+
 ## 当前默认：固定网格逐元件传播（2026-09 修正）
 
 `python run_4f_collins.py --config configs/default.json --out outputs/sequential`
