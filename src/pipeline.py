@@ -20,13 +20,11 @@ from .asm import angular_spectrum_propagate, thin_lens_phase
 from .collins import collins_natural_grid, collins_scaled_grid, fixed_grid_sampling_risk, natural_output_pitch
 from .input_field import make_initial_field
 from .io_utils import (
-    amplitude_to_uint16_linear,
+    array_to_uint16_percentile,
     phase_to_uint16,
     save_float32_tiff,
     save_gray_png16,
     save_overview_uint16,
-    save_physical_amplitude_overview,
-    save_physical_intensity_overview,
 )
 from .optics import circular_aperture_mask
 
@@ -72,18 +70,46 @@ def _carrier_like(u: torch.Tensor, wavelength: float, distance_m: float) -> torc
     return torch.exp(torch.tensor(1j * phase, device=u.device, dtype=u.dtype))
 
 
-def _direct_input_to_z(u0: torch.Tensor, z: float, f: float, wavelength: float, dx0: float):
+def _direct_input_to_z(
+    u0: torch.Tensor,
+    z: float,
+    f: float,
+    wavelength: float,
+    dx0: float,
+    *,
+    output_dx_m: float | None = None,
+):
     M = four_f_matrix_at_z(float(z), f)
     A, B, C, D = (float(M[0, 0]), float(M[0, 1]), float(M[1, 0]), float(M[1, 1]))
-    u, meta = collins_natural_grid(
-        u0,
-        wavelength=wavelength,
-        dx_in=dx0,
-        A=A,
-        B=B,
-        C=C,
-        D=D,
-    )
+    if output_dx_m is None:
+        u, meta = collins_natural_grid(
+            u0,
+            wavelength=wavelength,
+            dx_in=dx0,
+            A=A,
+            B=B,
+            C=C,
+            D=D,
+        )
+    else:
+        output_dx = float(output_dx_m)
+        if abs(B) > 1e-12:
+            risk = fixed_grid_sampling_risk(int(u0.shape[-1]), dx0, output_dx, wavelength, B)
+            if risk > 1.0:
+                raise ValueError(
+                    f"fixed-grid Collins sampling is unsafe at z={z*1e3:.3f} mm "
+                    f"(risk={risk:.3f} > 1). Increase pixel_pitch_m, reduce sample_count, or use natural sampling."
+                )
+        u, meta = collins_scaled_grid(
+            u0,
+            wavelength=wavelength,
+            dx_in=dx0,
+            dx_out=output_dx,
+            A=A,
+            B=B,
+            C=C,
+            D=D,
+        )
     if float(z) != 0.0:
         u = u * _carrier_like(u, wavelength, float(z))
     return u, meta, (A, B, C, D)
@@ -268,11 +294,11 @@ def _run_asm_4f_comparison(
     return comparison
 
 
-def _write_branch_png(directory: Path, amp_path: Path, phase_path: Path, display_max: float, prefix: str = "") -> None:
+def _write_branch_png(directory: Path, amp_path: Path, phase_path: Path, percentile: float, prefix: str = "") -> None:
     p = f"{prefix}_" if prefix else ""
     amp = np.load(amp_path)
     phase = np.load(phase_path)
-    save_gray_png16(amplitude_to_uint16_linear(amp, display_max), directory / f"{p}amplitude.png")
+    save_gray_png16(array_to_uint16_percentile(amp, percentile=percentile), directory / f"{p}amplitude.png")
     save_gray_png16(phase_to_uint16(phase), directory / f"{p}phase.png")
 
 
@@ -293,6 +319,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     amp_png_dir = out_dir / "amplitude_png"
+    intensity_png_dir = out_dir / "intensity_png"
     amp_raw_dir = out_dir / "amplitude_raw"
     amp_tif_dir = out_dir / "amplitude_float32_tiff"
     intensity_raw_dir = out_dir / "intensity_raw"
@@ -303,7 +330,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     coord_dir = out_dir / "coordinates"
     input_dir = out_dir / "input"
     for d in [
-        amp_png_dir, amp_raw_dir, amp_tif_dir, intensity_raw_dir, intensity_tif_dir,
+        amp_png_dir, intensity_png_dir, amp_raw_dir, amp_tif_dir, intensity_raw_dir, intensity_tif_dir,
         phase_png_dir, phase_raw_dir, complex_dir, coord_dir, input_dir,
     ]:
         d.mkdir(parents=True, exist_ok=True)
@@ -315,7 +342,8 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     count = int(cfg.get("sample_count", 21))
     save_raw_complex = bool(cfg.get("save_raw_complex", True))
     save_overview = bool(cfg.get("save_overview", True))
-    requested_display_max = cfg.get("display_amplitude_max", None)
+    display_percentile = float(cfg.get("display_percentile", 99.5))
+    sampling_grid_mode = str(cfg.get("sampling_grid_mode", "natural")).lower()
     input_total_power_w = float(cfg.get("input_total_power_w", 1.0e-3))
     device = resolve_device(cfg.get("device", "auto"))
 
@@ -333,8 +361,8 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     aperture_cy = float(aperture_cfg.get("center_y_m", 0.0))
     aperture_z = float(aperture_cfg.get("position_z_m", 2.0 * f))
     aperture_downstream_sampling = str(aperture_cfg.get("downstream_sampling_mode", "natural")).lower()
-    if aperture_downstream_sampling not in {"natural", "matched_unfiltered"}:
-        raise ValueError("fourier_aperture.downstream_sampling_mode must be natural or matched_unfiltered")
+    if aperture_downstream_sampling not in {"fixed", "natural", "matched_unfiltered"}:
+        raise ValueError("fourier_aperture.downstream_sampling_mode must be fixed, natural, or matched_unfiltered")
 
     if n < 32:
         raise ValueError("n must be >= 32")
@@ -344,6 +372,10 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         raise ValueError("input_total_power_w must be finite and positive")
     if count < 2:
         raise ValueError("sample_count must be >= 2")
+    if sampling_grid_mode not in {"fixed", "natural"}:
+        raise ValueError("sampling_grid_mode must be 'fixed' or 'natural'")
+    if not 0.0 < display_percentile <= 100.0:
+        raise ValueError("display_percentile must lie in (0, 100]")
     if virtual_enabled and virtual_distance <= 0.0:
         raise ValueError("virtual_image.distance_from_lens_m must be positive")
     if aperture_enabled and aperture_diameter <= 0.0:
@@ -380,11 +412,8 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     positions = sample_positions(f, count=count)
     rows: list[dict[str, Any]] = []
     amp_paths: list[Path] = []
-    intensity_paths: list[Path] = []
     phase_paths: list[Path] = []
     labels: list[str] = []
-    widths_mm: list[float] = []
-    global_amp_max = 0.0
     input_power = _power(input_amplitude, dx0)
     image_plane_field: np.ndarray | None = None
 
@@ -395,7 +424,9 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     u_lens1 = None
     lens1_dx = None
     if virtual_enabled:
-        u_lens1, lens1_meta, _ = _direct_input_to_z(u0, f, f, wl, dx0)
+        u_lens1, lens1_meta, _ = _direct_input_to_z(
+            u0, f, f, wl, dx0, output_dx_m=dx0 if sampling_grid_mode == "fixed" else None
+        )
         lens1_dx = float(lens1_meta["dx_out_m"])
 
     # Cache and filter the configured aperture plane once.  It becomes the
@@ -409,7 +440,9 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     if aperture_enabled:
         filter_dir = out_dir / "fourier_filter"
         filter_dir.mkdir(parents=True, exist_ok=True)
-        u_aperture_before, aperture_meta, _ = _direct_input_to_z(u0, aperture_z, f, wl, dx0)
+        u_aperture_before, aperture_meta, _ = _direct_input_to_z(
+            u0, aperture_z, f, wl, dx0, output_dx_m=dx0 if sampling_grid_mode == "fixed" else None
+        )
         aperture_dx = float(aperture_meta["dx_out_m"])
         if asm_enabled:
             required_asm_padding = int(math.ceil(aperture_dx / dx0 - 1e-12))
@@ -443,7 +476,6 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
             (before_amp, before_phase, "before_filter"),
             (after_amp, after_phase, "after_filter"),
         ])
-        global_amp_max = max(global_amp_max, before_max, after_max)
         filter_info = {
             "enabled": True,
             "diameter_m": aperture_diameter,
@@ -473,8 +505,10 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         _sync(device)
         t0 = time.perf_counter()
         if not filter_applied:
-            u, meta, _ = _direct_input_to_z(u0, zf, f, wl, dx0)
-            branch = "direct_input_collins"
+            u, meta, _ = _direct_input_to_z(
+                u0, zf, f, wl, dx0, output_dx_m=dx0 if sampling_grid_mode == "fixed" else None
+            )
+            branch = f"direct_input_collins_{sampling_grid_mode}_grid"
         elif abs(zf - aperture_z) <= 1e-12:
             assert u_aperture_after is not None
             u = u_aperture_after.clone()
@@ -503,7 +537,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
                 )
                 branch = "aperture_filtered_piecewise_natural"
             else:
-                target_dx = _target_dx_from_input(n, zf, f, wl, dx0)
+                target_dx = dx0 if sampling_grid_mode == "fixed" else _target_dx_from_input(n, zf, f, wl, dx0)
                 risk = fixed_grid_sampling_risk(n, aperture_dx, target_dx, wl, Bs)
                 if risk > 1.0:
                     raise ValueError(
@@ -520,7 +554,7 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
                     C=Cs,
                     D=Ds,
                 )
-                branch = "aperture_filtered_piecewise_matched"
+                branch = "aperture_filtered_piecewise_fixed_grid" if sampling_grid_mode == "fixed" else "aperture_filtered_piecewise_matched"
             u = u * _carrier_like(u, wl, zf - aperture_z)
         _sync(device)
         latency_ms = (time.perf_counter() - t0) * 1e3
@@ -546,14 +580,11 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
             image_plane_field = u_np.copy()
 
         amp_max = float(amplitude.max())
-        global_amp_max = max(global_amp_max, amp_max)
         power = _power(amplitude, dx_out)
         label = plane_label(zf, f)
         width_mm = 1e3 * width_m
         labels.append(f"{1e3*zf:.0f} mm\n{label}")
-        widths_mm.append(width_mm)
         amp_paths.append(amp_npy)
-        intensity_paths.append(intensity_npy)
         phase_paths.append(phase_npy)
 
         rows.append({
@@ -618,7 +649,6 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         v_amp, v_phase, v_max, v_power = _save_branch_field(
             virtual_dir, u_virtual, dx_m=virtual_dx, save_complex=True
         )
-        global_amp_max = max(global_amp_max, v_max)
         virtual_render = (virtual_dir, v_amp, v_phase)
         virtual_info = {
             "enabled": True,
@@ -638,36 +668,33 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         with open(virtual_dir / "metadata.json", "w", encoding="utf-8") as fh:
             json.dump(virtual_info, fh, indent=2, ensure_ascii=False)
 
-    # Shared linear display scale across main sequence and optional feature fields.
-    if requested_display_max is None:
-        display_max = global_amp_max if global_amp_max > 0 else 1.0
-        display_scale_source = "global_max_across_main_and_feature_fields"
-    else:
-        display_max = float(requested_display_max)
-        if not np.isfinite(display_max) or display_max <= 0:
-            raise ValueError("display_amplitude_max must be positive or null")
-        display_scale_source = "config_display_amplitude_max"
-
+    # Each visualization has an independent robust exposure.  This improves
+    # readability only; raw amplitude/intensity files are never rescaled.
     amp_thumbs: list[np.ndarray] = []
+    intensity_thumbs: list[np.ndarray] = []
     phase_thumbs: list[np.ndarray] = []
     for amp_path, phase_path, row in zip(amp_paths, phase_paths, rows):
         amp = np.load(amp_path)
+        intensity = np.square(amp, dtype=np.float32)
         phase = np.load(phase_path)
-        amp_u16 = amplitude_to_uint16_linear(amp, display_max)
+        amp_u16 = array_to_uint16_percentile(amp, percentile=display_percentile)
+        intensity_u16 = array_to_uint16_percentile(intensity, percentile=display_percentile)
         phase_u16 = phase_to_uint16(phase)
         stem = _stem(int(row["index"]), float(row["z_m"]))
         save_gray_png16(amp_u16, amp_png_dir / f"{stem}.png")
+        save_gray_png16(intensity_u16, intensity_png_dir / f"{stem}.png")
         save_gray_png16(phase_u16, phase_png_dir / f"{stem}.png")
         amp_thumbs.append(amp_u16)
+        intensity_thumbs.append(intensity_u16)
         phase_thumbs.append(phase_u16)
 
     if aperture_enabled:
         filter_dir = out_dir / "fourier_filter"
         for a, p, prefix in filter_amp_paths:
-            _write_branch_png(filter_dir, a, p, display_max, prefix=prefix)
+            _write_branch_png(filter_dir, a, p, display_percentile, prefix=prefix)
     if virtual_render is not None:
         vdir, a, p = virtual_render
-        _write_branch_png(vdir, a, p, display_max)
+        _write_branch_png(vdir, a, p, display_percentile)
 
     with open(out_dir / "sampling_positions.csv", "w", newline="", encoding="utf-8") as f_csv:
         writer = csv.DictWriter(f_csv, fieldnames=list(rows[0].keys()))
@@ -676,21 +703,8 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
 
     if save_overview:
         save_overview_uint16(amp_thumbs, labels, out_dir / "overview_amplitude.png")
+        save_overview_uint16(intensity_thumbs, labels, out_dir / "overview_intensity.png")
         save_overview_uint16(phase_thumbs, labels, out_dir / "overview_phase.png")
-        save_physical_amplitude_overview(
-            amp_paths,
-            widths_mm,
-            labels,
-            display_max,
-            out_dir / "overview_amplitude_physical.png",
-        )
-        save_physical_intensity_overview(
-            intensity_paths,
-            widths_mm,
-            labels,
-            display_max ** 2,
-            out_dir / "overview_intensity_physical.png",
-        )
 
     asm_info: dict[str, Any] = {"enabled": False}
     if asm_enabled:
@@ -720,9 +734,9 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
     summary = {
         "method": "physical Collins/LCT 4F with optional negative virtual-image propagation and movable circular aperture",
         "sampling_mode": (
-            "natural_fft_collins"
+            ("fixed_grid_scaled_collins" if sampling_grid_mode == "fixed" else "natural_fft_collins")
             if not aperture_enabled
-            else f"natural_fft_collins_plus_movable_aperture_{aperture_downstream_sampling}"
+            else f"{sampling_grid_mode}_grid_collins_plus_movable_aperture_{aperture_downstream_sampling}"
         ),
         "input_phase": "plane_zero_phase",
         "n": n,
@@ -741,9 +755,9 @@ def run_simulation(cfg: Dict[str, Any], out_dir: str | Path) -> Dict[str, Any]:
         "fourier_plane_pixel_pitch_m": natural_output_pitch(n, dx0, wl, f),
         "fourier_plane_field_width_m": n * natural_output_pitch(n, dx0, wl, f),
         "amplitude_data_normalized": False,
-        "amplitude_png_log_scale": False,
-        "amplitude_png_shared_linear_display_max": display_max,
-        "amplitude_png_display_scale_source": display_scale_source,
+        "display_normalization": "per_plane_linear_percentile",
+        "display_percentile": display_percentile,
+        "display_note": "PNG and overview images are independently normalized for visibility; quantitative NPY/TIFF values remain absolute and unnormalized.",
         "quantitative_amplitude_outputs": ["amplitude_raw/*.npy", "amplitude_float32_tiff/*.tiff"],
         "quantitative_intensity_outputs": ["intensity_raw/*.npy", "intensity_float32_tiff/*.tiff"],
         "virtual_image": virtual_info,

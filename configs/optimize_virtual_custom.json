@@ -1,0 +1,44 @@
+{
+  "n": 64,
+  "wavelength_m": 5.32e-07,
+  "pixel_pitch_m": 8e-06,
+  "padding_factor": 2,
+  "device": "auto",
+  "target": {},
+  "illumination": {},
+  "optimization": {
+    "mode": "virtual_custom",
+    "iterations": 300,
+    "learning_rate": 20.0,
+    "momentum": 0.9,
+    "weight_decay": 0.0,
+    "seed": 13,
+    "phase_initialization": "random",
+    "power_weight": 0.05,
+    "target_gain": 0.04,
+    "loss_epsilon": 1e-08,
+    "checkpoint_interval": 100,
+    "log_interval": 25,
+    "display_percentile": 99.0
+  },
+  "real_image": {
+    "distance_m": 0.04,
+    "propagation_model": "paraxial"
+  },
+  "eyepiece": {
+    "distance_from_slm_m": 0.08,
+    "focal_length_m": 0.05,
+    "pixel_pitch_m": 2e-06
+  },
+  "pupil": {
+    "eye_relief_m": 0.02,
+    "diameter_m": 0.004,
+    "center_x_m": 0.0,
+    "center_y_m": 0.0,
+    "pixel_pitch_m": 3.5e-05
+  },
+  "virtual_image": {
+    "pixel_pitch_m": 1.5e-05,
+    "distance_from_eyepiece_m": null
+  }
+}

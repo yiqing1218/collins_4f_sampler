@@ -1,5 +1,23 @@
 # Collins 4F 复振幅沿程采样器（任意位置圆孔 + ASM 对照版）
 
+## 当前默认：固定网格逐元件传播（2026-09 修正）
+
+`python run_4f_collins.py --config configs/default.json --out outputs/sequential`
+
+入口现在默认使用 `propagation_engine="sequential"`：传播 F → 第一透镜相位 → 传播 2F → 第二透镜相位 → 传播 F。每个观察面从最近的物理元件后复场计算，观察面数量不会改变传播结果。所有面使用同一个像素间距和同一个零填充计算窗口，并保留整个窗口继续传播；默认计算边长为输入的 8 倍。保存窗口默认边长为输入的 3 倍（可设 `output_n`），裁剪仅发生在保存时。圆孔在配置的 z 处乘到完整复场上。
+
+`propagation_model="paraxial"` 使用 Fresnel 频域传递函数（与 Collins 的近轴自由传播模型相同，但不是单 FFT 自然网格算法）；`"exact"` 使用完整 ASM。旧实现只在 `propagation_engine="legacy_collins"` 时运行。下方关于自然网格和百分位显示的历史说明仅适用于旧实现。
+
+预览采用逐面 asinh 动态范围压缩，0 对应黑色，峰值对应白色，保留亮部结构；PNG 不用于跨面亮度比较。NPY/TIFF 仍是未经显示归一化的数值。所有新图共享计算 FOV，不能将输入图案尺寸误当成整个填充窗口。
+
+此前单 FFT 的输出间距 `lambda*z/(N*dx)` 随 z 增大。将这些不同窗口的数组直接画成等大图片会造成视觉缩小。取消尺寸标注或单独调整曝光都没有解决这一问题。此前“固定窗口功率下降就是传播错误”的判断也不成立：观察窗口内的功率可以因扩散而下降，只有完整计算窗口及其边界误差才有意义。
+
+新输出 `sampling_positions.csv` 记录完整网格功率、像素间距及外侧 5% 边带功率占比。边界诊断不是收敛证明；较大衍射角或边界能量明显时需增加 padding 并比较结果。硬边测试图的局部亮纹不必单调变大，零相位高斯光束则用解析束宽严格验证。运行 `python verify_diffraction.py` 可重现第一段高斯扩散检查。
+
+若开启 `asm_comparison`，输出相同网格上逐面的 Fresnel/完整 ASM 强度误差。虚像分支同样保持计算网格，旧 `output_pixel_pitch_m` 参数不用于重采样。
+
+---
+
 该项目模拟理想薄透镜 4F 系统，并在 `z=0...200 mm` 之间以 `10 mm` 间隔输出 21 个复振幅平面。
 
 默认物理系统：
@@ -196,7 +214,7 @@ R=\frac{N\Delta x_{in}\Delta x_{out}}{\lambda |B|}.
 
 ---
 
-## 4. 绝对光强、不归一化与图像物理尺寸比例
+## 4. 绝对光强与显示归一化
 
 配置中的输入总功率是绝对标定基准：
 
@@ -210,7 +228,7 @@ R=\frac{N\Delta x_{in}\Delta x_{out}}{\lambda |B|}.
 \sum_{x,y} I_0(x,y)\Delta x^2=P_{in}.
 \]
 
-因此，所有面输出的 `intensity_raw/*.npy` 和 `intensity_float32_tiff/*.tiff` 均为 **W/m²**，`total_power` 为 **W**；`amplitude_raw` 的单位为 `sqrt(W/m²)`。没有逐面归一化、没有 log、也没有重新缩放以迁就显示。
+因此，所有面输出的 `intensity_raw/*.npy` 和 `intensity_float32_tiff/*.tiff` 均为 **W/m²**，`total_power` 为 **W**；`amplitude_raw` 的单位为 `sqrt(W/m²)`。这些定量文件没有逐面归一化，也没有 log。
 
 真正的振幅：
 
@@ -229,9 +247,15 @@ A_z(x,y)=|U_z(x,y)|
 
 没有逐帧归一化，也没有 log。
 
-PNG 只是显示产品，所有主序列、虚像和圆孔诊断图共用一个**线性 display max**。定量分析请读取 NPY/TIFF。
+PNG 只是显示产品。为避免某一面极亮而使其他面死黑或死白，程序对**每一张 PNG 单独**做线性百分位曝光；默认使用第 99.5 百分位，可通过下列配置调整：
 
-`overview_intensity_physical.png` 使用全局统一的毫米坐标轴，绘制每个面的实际 FOV；因此各面在图中的宽高比例就是仿真物理比例，而不是把每张 N×N 数组强行画成同样大小。每个单面对应的精确横坐标也保存在 `coordinates/*_x_m.npy`，并写入 `sampling_positions.csv`。
+```json
+"display_percentile": 99.5
+```
+
+这不会修改 NPY/TIFF 的绝对数值。定量分析请读取 NPY/TIFF。
+
+不再输出按 FOV 强行缩放的“物理尺寸拼图”，避免把数值传播网格误读为衍射斑的实际大小。`overview_amplitude.png`、`overview_intensity.png` 只显示各面的场分布演化；数值坐标仍可在 `coordinates/*_x_m.npy` 与 `sampling_positions.csv` 中查询。
 
 若要与真实相机逐像素标定，仍需把 `input_total_power_w`、输入像素间距和相机像元尺寸/响应替换成实测值；本程序不会虚构相机响应。
 
@@ -261,7 +285,7 @@ ASM(f) \rightarrow t_{L1} \rightarrow ASM(f) \rightarrow t_{L2} \rightarrow ASM(
 
 ---
 
-## 6. 每个平面的物理尺寸
+## 6. 每个平面的采样信息
 
 对于 ABCD：
 
@@ -329,6 +353,7 @@ outputs/features/
 ├─ amplitude_float32_tiff/
 ├─ intensity_raw/                 # W/m²，不归一化
 ├─ intensity_float32_tiff/        # W/m²，不归一化
+├─ intensity_png/                 # 每面独立曝光，仅显示用途
 ├─ phase_png/
 ├─ phase_raw/
 ├─ complex_field/
@@ -340,8 +365,7 @@ outputs/features/
 ├─ sampling_positions.csv
 ├─ summary.json
 ├─ overview_amplitude.png
-├─ overview_amplitude_physical.png
-├─ overview_intensity_physical.png # 各面真实 FOV 比例
+├─ overview_intensity.png
 └─ overview_phase.png
 ```
 
@@ -364,3 +388,110 @@ outputs/features/
 - Collins/LCT 一阶光学模型。
 
 圆孔是理想二值振幅孔径。真实厚透镜、像差、高 NA、强非近轴传播需要更严格的 ASM / Rayleigh–Sommerfeld / 矢量波模型。
+
+---
+
+## 10. SGD 相位型全息图优化
+
+新增入口只优化 LCOS-SLM 的相位，不改变现有沿程采样命令：
+
+```powershell
+python optimize_hologram_sgd.py --config configs/optimize_real_asm.json --out outputs/optimization_real
+python optimize_hologram_sgd.py --config configs/optimize_virtual_custom.json --out outputs/optimization_virtual
+```
+
+两种模式共用同一个 `torch.optim.SGD` 优化循环、目标强度定义和输出格式。
+
+### 10.1 全息图到实像：`real_asm`
+
+传播链为：
+
+```text
+phase-only SLM → ASM(z_real) → real-image intensity → loss
+```
+
+关键配置：
+
+```json
+"optimization": {
+  "mode": "real_asm",
+  "iterations": 300,
+  "learning_rate": 5.0,
+  "momentum": 0.9
+},
+"real_image": {
+  "distance_m": 0.04,
+  "propagation_model": "paraxial"
+}
+```
+
+`propagation_model` 可选 `paraxial` 或 `exact`。传播使用固定像素间距 ASM，并在零填充计算窗口中保留完整复场；只有中心目标窗口参与损失。
+
+### 10.2 全息图到虚像：`virtual_custom`
+
+传播链为：
+
+```text
+phase-only SLM
+→ Collins 到目镜
+→ 目镜薄透镜相位
+→ Collins 到固定瞳孔
+→ 偏心圆形瞳孔滤波
+→ 无透镜负距离 Collins 外推
+→ apparent virtual-image intensity
+→ loss
+```
+
+设实像参考面为 `z_r`、目镜为 `z_e`、目镜焦距为 `f_e`，则：
+
+```text
+a = z_e - z_r
+0 < a < f_e
+b = f_e * a / (f_e - a)
+m = b / a
+```
+
+其中 `b` 是目镜到表观虚像的距离，`m` 是几何放大率。瞳孔距目镜为 `eye_relief`，因此最后一段必须使用：
+
+```text
+propagation_distance = -(eye_relief + b)
+```
+
+最后一段不再乘目镜相位，因为它是人眼对出射波前的表观虚像反向外推；目镜相位仍保留在前向计算图中，所以 SGD 梯度返回 SLM 时不会漏掉目镜。
+
+当前版本只优化一个固定瞳孔：
+
+```json
+"pupil": {
+  "eye_relief_m": 0.02,
+  "diameter_m": 0.004,
+  "center_x_m": 0.0,
+  "center_y_m": 0.0,
+  "pixel_pitch_m": 3.5e-05
+}
+```
+
+所有 Collins 平面都显式配置物理 pixel pitch，并在运行前检查采样风险。瞳孔必须与瞳孔面计算窗口相交，否则程序直接报错。
+
+### 10.3 目标、照明和输出
+
+`target.image_path` 可指向普通灰度图；省略时使用仓库内置测试图。图像仅在载入时缩放为 `n×n` 并归一化一次，优化过程中不会逐帧峰值归一化。`optimization.target_gain` 是固定的目标强度增益；虚像链路因瞳孔截光使用较小默认值，这不是每轮自适应归一化。`illumination.amplitude_path` 可指向与 SLM 尺寸一致的非负 `.npy` 振幅；省略时使用均匀照明。
+
+每次优化输出：
+
+```text
+config_used.json
+summary.json
+loss_history.csv
+hologram/phase_raw.npy
+hologram/phase.png
+target/intensity_raw.npy
+target/intensity.png
+reconstruction/complex_field.npy
+reconstruction/intensity_raw.npy
+reconstruction/intensity_float32.tiff
+reconstruction/intensity.png
+checkpoints/iteration_XXXX.npz
+```
+
+NPY/TIFF 是未经显示归一化的定量结果；PNG 只用于预览。当前实现是单色、标量、相干数值模型，CPU smoke 测试不代表全分辨率 GPU 收敛、真实 LCOS 标定、人眼视网膜成像、RGB 或实验一致性。

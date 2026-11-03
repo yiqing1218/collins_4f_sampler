@@ -20,7 +20,14 @@ def main() -> None:
 
     with open(args.config, "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    summary = run_simulation(cfg, Path(args.out))
+    engine = cfg.get("propagation_engine", "sequential")
+    if engine == "sequential":
+        from src.sequential import run_sequential
+        summary = run_sequential(cfg, Path(args.out))
+    elif engine == "legacy_collins":
+        summary = run_simulation(cfg, Path(args.out))
+    else:
+        raise ValueError("propagation_engine must be sequential or legacy_collins")
     print("\nFinished.")
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

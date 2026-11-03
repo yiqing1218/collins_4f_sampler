@@ -14,11 +14,32 @@ import torch
 
 from .input_field import make_test_intensity
 from .io_utils import (
-    array_to_uint16_percentile,
     phase_to_uint16,
     save_float32_tiff,
     save_gray_png16,
 )
+
+
+def optimization_preview_uint16(
+    values: np.ndarray,
+    *,
+    percentile: float = 99.5,
+) -> np.ndarray:
+    """Create a per-image preview without changing the saved raw result."""
+    p = float(percentile)
+    if not 0.0 < p <= 100.0:
+        raise ValueError("percentile must lie in (0, 100]")
+    data = np.asarray(values, dtype=np.float32)
+    finite = data[np.isfinite(data)]
+    if finite.size == 0:
+        return np.zeros(data.shape, dtype=np.uint16)
+    black = float(np.min(finite))
+    white = float(np.percentile(finite, p))
+    if white <= black:
+        return np.zeros(data.shape, dtype=np.uint16)
+    normalized = np.clip((data - black) / (white - black), 0.0, 1.0)
+    normalized[~np.isfinite(normalized)] = 0.0
+    return np.rint(normalized * 65535.0).astype(np.uint16)
 
 
 def load_target_intensity(
@@ -150,11 +171,11 @@ def save_optimization_outputs(
     wrapped_phase = np.angle(np.exp(1j * phase_array)).astype(np.float32)
     save_gray_png16(phase_to_uint16(wrapped_phase), hologram_dir / "phase.png")
     save_gray_png16(
-        array_to_uint16_percentile(target_array, percentile=display_percentile),
+        optimization_preview_uint16(target_array, percentile=display_percentile),
         target_dir / "intensity.png",
     )
     save_gray_png16(
-        array_to_uint16_percentile(intensity_array, percentile=display_percentile),
+        optimization_preview_uint16(intensity_array, percentile=display_percentile),
         reconstruction_dir / "intensity.png",
     )
 

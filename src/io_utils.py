@@ -18,6 +18,24 @@ def amplitude_to_uint16_linear(amplitude: np.ndarray, display_max: float) -> np.
     return np.rint(x * 65535.0).astype(np.uint16)
 
 
+def array_to_uint16_percentile(values: np.ndarray, *, percentile: float = 99.5) -> np.ndarray:
+    """Per-image linear exposure for visualization without changing raw data."""
+    p = float(percentile)
+    if not 0.0 < p <= 100.0:
+        raise ValueError("percentile must lie in (0, 100]")
+    data = np.asarray(values, dtype=np.float32)
+    finite = data[np.isfinite(data)]
+    if finite.size == 0:
+        return np.zeros(data.shape, dtype=np.uint16)
+    black = float(np.min(finite))
+    white = float(np.percentile(finite, p))
+    if white <= black:
+        return np.zeros(data.shape, dtype=np.uint16)
+    normalized = np.clip((data - black) / (white - black), 0.0, 1.0)
+    normalized[~np.isfinite(normalized)] = 0.0
+    return np.rint(normalized * 65535.0).astype(np.uint16)
+
+
 def phase_to_uint16(phase: np.ndarray) -> np.ndarray:
     p = np.asarray(phase, dtype=np.float32)
     x = np.mod((p + math.pi) / (2.0 * math.pi), 1.0)
@@ -49,75 +67,4 @@ def save_overview_uint16(images: Sequence[np.ndarray], labels: Sequence[str], pa
     fig.tight_layout(pad=0.35)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
-
-def save_physical_amplitude_overview(
-    amplitude_paths: Sequence[Path],
-    widths_mm: Sequence[float],
-    labels: Sequence[str],
-    display_max: float,
-    path: Path,
-    columns: int = 7,
-) -> None:
-    """Overview with every subplot using the same millimetre x/y axis range."""
-    import matplotlib.pyplot as plt
-
-    max_width = float(max(widths_mm))
-    half = 0.5 * max_width
-    rows = int(math.ceil(len(amplitude_paths) / float(columns)))
-    fig, axes = plt.subplots(rows, columns, figsize=(2.35 * columns, 2.45 * rows), squeeze=False)
-    for ax in axes.ravel():
-        ax.set_xlim(-half, half)
-        ax.set_ylim(-half, half)
-        ax.set_aspect("equal")
-        ax.axis("off")
-    for ax, amp_path, width, label in zip(axes.ravel(), amplitude_paths, widths_mm, labels):
-        a = np.load(amp_path)
-        hw = 0.5 * float(width)
-        ax.imshow(a, cmap="gray", origin="lower", extent=(-hw, hw, -hw, hw), vmin=0.0, vmax=float(display_max))
-        ax.set_xlim(-half, half)
-        ax.set_ylim(-half, half)
-        ax.set_title(f"{label}\nFOV={width:.3f} mm", fontsize=7)
-        ax.axis("off")
-    fig.tight_layout(pad=0.35)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=170, bbox_inches="tight")
-    plt.close(fig)
-
-
-def save_physical_intensity_overview(
-    intensity_paths: Sequence[Path],
-    widths_mm: Sequence[float],
-    labels: Sequence[str],
-    display_max_w_per_m2: float,
-    path: Path,
-    columns: int = 7,
-) -> None:
-    """Render every plane on one physical millimetre scale using W/m^2 data."""
-    import matplotlib.pyplot as plt
-
-    max_width = float(max(widths_mm))
-    half = 0.5 * max_width
-    rows = int(math.ceil(len(intensity_paths) / float(columns)))
-    fig, axes = plt.subplots(rows, columns, figsize=(2.35 * columns, 2.45 * rows), squeeze=False)
-    for ax in axes.ravel():
-        ax.set_xlim(-half, half)
-        ax.set_ylim(-half, half)
-        ax.set_aspect("equal")
-        ax.axis("off")
-    for ax, intensity_path, width, label in zip(axes.ravel(), intensity_paths, widths_mm, labels):
-        intensity = np.load(intensity_path)
-        hw = 0.5 * float(width)
-        ax.imshow(
-            intensity, cmap="gray", origin="lower", extent=(-hw, hw, -hw, hw),
-            vmin=0.0, vmax=float(display_max_w_per_m2),
-        )
-        ax.set_xlim(-half, half)
-        ax.set_ylim(-half, half)
-        ax.set_title(f"{label}\nFOV={width:.3f} mm", fontsize=7)
-        ax.axis("off")
-    fig.tight_layout(pad=0.35)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=170, bbox_inches="tight")
     plt.close(fig)

@@ -35,20 +35,32 @@ def angular_spectrum_propagate(
         return u.clone()
 
     n = int(u.shape[-1])
-    real_dtype = torch.float64 if u.dtype == torch.complex128 else torch.float32
+    # Evaluate phase in float64: k*z is large and float32 loses transverse
+    # phase detail when added to the longitudinal carrier.
+    real_dtype = torch.float64
     complex_dtype = torch.complex128 if u.dtype == torch.complex128 else torch.complex64
     freq = torch.fft.fftfreq(n, d=dx, device=u.device, dtype=real_dtype)
-    fy, fx = torch.meshgrid(freq, freq, indexing="ij")
-    k = 2.0 * math.pi / wavelength
     if model == "paraxial":
-        transfer = torch.exp(1j * k * distance - 1j * math.pi * wavelength * distance * (fx * fx + fy * fy))
-    else:
-        argument = 1.0 - (wavelength * wavelength) * (fx * fx + fy * fy)
+        # Separable Fresnel kernel avoids several full double-precision grids.
+        h = torch.exp(-1j * math.pi * wavelength * distance * freq.square()).to(complex_dtype)
+        spectrum = torch.fft.fft2(u.to(complex_dtype))
+        spectrum *= h[:, None]
+        spectrum *= h[None, :]
+        carrier = complex(math.cos(2*math.pi*distance/wavelength), math.sin(2*math.pi*distance/wavelength))
+        return torch.fft.ifft2(spectrum) * carrier
+    k = 2.0 * math.pi / wavelength
+    spectrum = torch.fft.fft2(u.to(complex_dtype))
+    # Row blocks bound temporary memory even on large padded reference grids.
+    for start in range(0, n, 128):
+        q = wavelength**2 * (freq[start:start+128,None]**2 + freq[None,:]**2)
+        argument = 1.0 - q
         propagating = torch.sqrt(torch.clamp(argument, min=0.0))
         evanescent = torch.sqrt(torch.clamp(-argument, min=0.0))
-        transfer = torch.exp(1j * k * distance * propagating - k * abs(distance) * evanescent)
-    transfer = transfer.to(complex_dtype)
-    return torch.fft.ifft2(torch.fft.fft2(u.to(complex_dtype)) * transfer)
+        delta = -q / (1.0 + propagating)
+        delta = torch.where(argument >= 0, delta, -torch.ones_like(delta))
+        transfer = torch.exp(1j * k * distance * delta - k * abs(distance) * evanescent)
+        spectrum[start:start+128] *= transfer.to(complex_dtype)
+    return torch.fft.ifft2(spectrum) * complex(math.cos(k*distance), math.sin(k*distance))
 
 
 def thin_lens_phase(
@@ -67,8 +79,7 @@ def thin_lens_phase(
     focal_length = float(focal_length_m)
     if n <= 0 or wavelength <= 0.0 or dx <= 0.0 or focal_length <= 0.0:
         raise ValueError("n, wavelength_m, dx_m and focal_length_m must be positive")
-    real_dtype = torch.float64 if dtype == torch.complex128 else torch.float32
+    real_dtype = torch.float64
     coords = (torch.arange(n, device=device, dtype=real_dtype) - (n // 2)) * dx
-    y, x = torch.meshgrid(coords, coords, indexing="ij")
-    phase = -(math.pi / (wavelength * focal_length)) * (x * x + y * y)
-    return torch.exp(1j * phase).to(dtype)
+    h = torch.exp(-1j * math.pi / (wavelength * focal_length) * coords.square()).to(dtype)
+    return h[:,None] * h[None,:]

@@ -1,0 +1,28 @@
+{
+  "n": 64,
+  "wavelength_m": 5.32e-07,
+  "pixel_pitch_m": 8e-06,
+  "padding_factor": 2,
+  "device": "auto",
+  "target": {},
+  "illumination": {},
+  "optimization": {
+    "mode": "real_asm",
+    "iterations": 300,
+    "learning_rate": 5.0,
+    "momentum": 0.9,
+    "weight_decay": 0.0,
+    "seed": 13,
+    "phase_initialization": "random",
+    "power_weight": 0.05,
+    "target_gain": 1.0,
+    "loss_epsilon": 1e-08,
+    "checkpoint_interval": 100,
+    "log_interval": 25,
+    "display_percentile": 99.0
+  },
+  "real_image": {
+    "distance_m": 0.04,
+    "propagation_model": "paraxial"
+  }
+}

@@ -52,14 +52,15 @@ def test_small_pipeline_writes_physical_sampling_and_raw_amplitude(tmp_path: Pat
     dx0 = 6.4e-6
     wl = 532e-9
     f = 0.05
-    expected_fourier_dx = wl * f / (32 * dx0)
     assert math.isclose(float(rows[0]["dx_m"]), dx0, rel_tol=0, abs_tol=1e-15)
+    expected_fourier_dx = wl * f / (32 * dx0)
     assert math.isclose(float(rows[10]["dx_m"]), expected_fourier_dx, rel_tol=1e-12)
     assert math.isclose(float(rows[20]["dx_m"]), dx0, rel_tol=0, abs_tol=1e-15)
     assert float(rows[10]["field_width_mm"]) != float(rows[0]["field_width_mm"])
 
-    assert (tmp_path / "overview_amplitude_physical.png").exists()
-    assert (tmp_path / "overview_intensity_physical.png").exists()
+    assert (tmp_path / "overview_amplitude_physical.png").exists() is False
+    assert (tmp_path / "overview_intensity_physical.png").exists() is False
+    assert (tmp_path / "overview_intensity.png").exists()
     assert (tmp_path / "overview_phase.png").exists()
 
 

@@ -1,4 +1,7 @@
+import json
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 from PIL import Image
@@ -8,6 +11,7 @@ import torch
 from src.optimization_io import (
     load_illumination_amplitude,
     load_target_intensity,
+    optimization_preview_uint16,
     save_checkpoint_atomic,
     save_optimization_outputs,
 )
@@ -68,6 +72,17 @@ def test_target_defaults_to_repository_chart():
     assert target.dtype == torch.float32
     assert 0.0 <= float(target.min()) <= float(target.max()) <= 1.0
     assert float(target.max()) == pytest.approx(1.0)
+
+
+def test_optimization_preview_uint16_uses_local_percentile_scaling():
+    values = np.array([[0.0, 1.0], [2.0, 100.0]], dtype=np.float32)
+
+    preview = optimization_preview_uint16(values, percentile=75.0)
+
+    assert preview.dtype == np.uint16
+    assert preview[0, 0] == 0
+    assert preview[-1, -1] == 65535
+    assert 0 < preview[0, 1] < preview[1, 0] < 65535
 
 
 def test_image_target_is_resized_and_normalized_once(tmp_path: Path):
@@ -214,3 +229,32 @@ def test_short_sgd_run_reduces_loss_and_writes_outputs(tmp_path: Path, mode: str
     intensity = np.load(output / "reconstruction" / "intensity_raw.npy")
     assert intensity.shape == (32, 32)
     assert np.isfinite(intensity).all()
+
+
+def test_cli_smoke_creates_summary(tmp_path: Path):
+    project_root = Path(__file__).resolve().parents[1]
+    config = make_smoke_config("real_asm", iterations=1)
+    config["optimization"]["checkpoint_interval"] = 0
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    output = tmp_path / "cli_run"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "optimize_hologram_sgd.py",
+            "--config",
+            str(config_path),
+            "--out",
+            str(output),
+        ],
+        cwd=project_root,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["mode"] == "real_asm"
+    assert summary["optimizer"] == "torch.optim.SGD"
