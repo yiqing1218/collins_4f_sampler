@@ -1,6 +1,6 @@
 # Linux 服务器迁移
 
-服务器上的 GitHub 账号或部署凭据需要能读取两个私有仓库 `yiqing1218/collins_4f_sampler` 和 `yiqing1218/NH-Collins`。安装 Git 和 Python 3.12 后，在 Linux shell 执行：
+主仓库 `yiqing1218/collins_4f_sampler` 可匿名克隆。递归克隆还需要服务器上的 GitHub 账号或部署凭据有权读取私有子模块 `yiqing1218/NH-Collins`。安装 Git 和 Python 3.12 后，在 Linux shell 执行：
 
 ```bash
 git clone --recurse-submodules https://github.com/yiqing1218/collins_4f_sampler.git
