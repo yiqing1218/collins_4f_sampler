@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import torch
+from NH.propagation_ASM import propagation_ASM
 
 
 def angular_spectrum_propagate(
@@ -17,9 +18,8 @@ def angular_spectrum_propagate(
 ) -> torch.Tensor:
     """Propagate a square scalar field on an unchanged physical ASM grid.
 
-    ``model='exact'`` retains evanescent components as exponentially decaying
-    terms.  ``model='paraxial'`` uses the Fresnel transfer function, which is
-    the physically matched reference for a paraxial Collins/LCT comparison.
+    The exact mode uses NH's band-limited angular-spectrum transfer. The
+    caller owns the physical padding of this fixed-grid adapter.
     """
     if u.ndim != 2 or u.shape[-1] != u.shape[-2]:
         raise ValueError("u must have shape [N, N]")
@@ -34,33 +34,8 @@ def angular_spectrum_propagate(
     if distance == 0.0:
         return u.clone()
 
-    n = int(u.shape[-1])
-    # Evaluate phase in float64: k*z is large and float32 loses transverse
-    # phase detail when added to the longitudinal carrier.
-    real_dtype = torch.float64
-    complex_dtype = torch.complex128 if u.dtype == torch.complex128 else torch.complex64
-    freq = torch.fft.fftfreq(n, d=dx, device=u.device, dtype=real_dtype)
-    if model == "paraxial":
-        # Separable Fresnel kernel avoids several full double-precision grids.
-        h = torch.exp(-1j * math.pi * wavelength * distance * freq.square()).to(complex_dtype)
-        spectrum = torch.fft.fft2(u.to(complex_dtype))
-        spectrum *= h[:, None]
-        spectrum *= h[None, :]
-        carrier = complex(math.cos(2*math.pi*distance/wavelength), math.sin(2*math.pi*distance/wavelength))
-        return torch.fft.ifft2(spectrum) * carrier
-    k = 2.0 * math.pi / wavelength
-    spectrum = torch.fft.fft2(u.to(complex_dtype))
-    # Row blocks bound temporary memory even on large padded reference grids.
-    for start in range(0, n, 128):
-        q = wavelength**2 * (freq[start:start+128,None]**2 + freq[None,:]**2)
-        argument = 1.0 - q
-        propagating = torch.sqrt(torch.clamp(argument, min=0.0))
-        evanescent = torch.sqrt(torch.clamp(-argument, min=0.0))
-        delta = -q / (1.0 + propagating)
-        delta = torch.where(argument >= 0, delta, -torch.ones_like(delta))
-        transfer = torch.exp(1j * k * distance * delta - k * abs(distance) * evanescent)
-        spectrum[start:start+128] *= transfer.to(complex_dtype)
-    return torch.fft.ifft2(spectrum) * complex(math.cos(k*distance), math.sin(k*distance))
+    return propagation_ASM(u, (dx, dx), wavelength, distance, linear_conv=False,
+                           bandlimit=(model == "exact"), model=model)
 
 
 def thin_lens_phase(

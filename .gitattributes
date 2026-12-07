@@ -1,0 +1,2 @@
+# These archived configs are copied byte-for-byte from the recorded experiments.
+/experiments/cdi_asm_accuracy/outputs*/config_used.yaml -text whitespace=-blank-at-eof,cr-at-eol

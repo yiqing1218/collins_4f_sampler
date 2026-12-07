@@ -1,0 +1,60 @@
+physical:
+  wavelength_m: 5.20e-7
+  pixel_pitch_m: 6.40e-6
+  slm_shape: [135, 240]
+  scales: [1, 2, 4, 8]
+  focal_length_m: 0.100
+  output_shape: [288, 512]
+propagation:
+  slm_to_lens_m: 0.100
+  defocus_m: 0.020
+  # Slight margin to the physical SLM edges supplies common ASM-basic coverage.
+  fov_m: [0.000824, 0.001480]
+  asm_window_m: 0.072
+  asm_larger_window_m: 0.096
+  asm_window_diagnostic_m: [0.018, 0.027, 0.036, 0.054, 0.072, 0.096]
+  asm_window_test_scale: 8
+  max_window_fraction_of_asm_error: 0.10
+  minimum_captured_energy: 0.88
+  max_window_intensity_nrmse: 0.006
+  max_window_complex_nrmse: 0.008
+  seed: 816
+  random_phase_strength_rad: 0.06
+via:
+  slm_to_lens_m: 0.080
+  eye_relief_m: 0.100
+  pupil_diameter_m: 0.005
+  pupils:
+    P0: [0.0, 0.0, 0.0]
+    Px: [0.003, 0.0, 0.0]
+    Py: [0.0, 0.003, 0.0]
+    Pz: [0.0, 0.0, 0.025]
+  depths_m:
+    Near: 0.30
+    Mid: 0.45
+    Far: 0.70
+  reference_angle_width_rad: 0.014
+  sensor_distance_m: 0.017
+  training_pupil_samples: 384
+  # Intensity unit uses the same physical input irradiance for every view.
+  intensity_unit: 30.0
+  target_peak: 1.0
+  min_pupil_energy_fraction: 0.01
+  min_probe_visible_fraction: 0.05
+  min_mean_reconstruction: 0.0001
+reference:
+  pixel_quadrature_orders: [4, 8, 12]
+  pupil_samples: [384, 576, 768]
+  max_a_nrmse: 1.0e-7
+  max_b_complex_nrmse: 0.001
+  max_b_intensity_nrmse: 0.001
+  max_b_psnr_change_db: 0.01
+  max_b_ssim_change: 0.0005
+optimization:
+  seed: 520
+  steps: 500
+  learning_rate: 0.045
+  betas: [0.9, 0.999]
+  eps: 1.0e-8
+  checkpoint_interval: 25
+

@@ -1,5 +1,54 @@
 # Collins 4F 复振幅沿程采样器（任意位置圆孔 + ASM 对照版）
 
+首次克隆请初始化 Git 子模块。Linux 服务器的克隆、环境安装和最小运行命令见[服务器迁移说明](docs/SERVER_SETUP_CN.md)。
+
+## 单透镜程序：在 PyCharm 直接运行
+
+打开 `run_single_lens_collins.py`，右键 **Run** 即可。不需要命令行参数，未填写图片时自动使用内置示例。
+该入口仅依赖 `numpy`、`Pillow` 和 `matplotlib`，安装命令：`python -m pip install numpy Pillow matplotlib`。
+
+在程序顶部修改：
+
+```python
+INPUT_IMAGE = r"D:\实验图片\test.png"  # 输入强度图片；留空使用内置示例
+PHASE_MODE = "uniform"                # "uniform" 均匀相位，或 "random" 随机相位
+UNIFORM_PHASE_RAD = 0.0                # 均匀相位值，单位 rad
+RANDOM_SEED = 42                       # 随机相位种子
+WAVELENGTH_M = 532e-9                  # 波长，单位 m
+PIXEL_PITCH_M = 8e-6                   # 输入像素间距，单位 m
+Z1_M = 0.05                           # 输入面到透镜的距离，单位 m
+Z2_M = 0.05                           # 透镜到输出面的距离，单位 m
+FOCAL_LENGTH_M = 0.10                  # 焦距，单位 m
+```
+
+图片按相对强度读取并除以最大值，复振幅为 `sqrt(I) * exp(i*phase)`；彩色图转为灰度，原始宽高保持不变，16 位灰度保留层次。
+程序按 `M = P(z2) @ L(f) @ P(z1)` 计算总 Collins 积分，等价于理想无限口径薄透镜的“传播 → 透镜 → 传播”。
+成像条件 `B=0` 使用成像极限，支持倒像和放大率；两段距离允许为零，焦距可为负数但不能为零。
+
+默认结果保存在 `outputs/single_lens/`（相对于程序目录，与 PyCharm 工作目录无关）：
+
+- `output_intensity.png`：16 位灰度强度图，按输出峰值线性归一化以便显示。
+- `output_phase.png`：16 位灰度相位图，灰度 0～65535 对应 −π～π rad。
+- `overview.png`：输入/输出强度和相位对照图，坐标标为实际毫米。
+- `result.npz`：原始输入/输出复场、强度、相位与输出坐标 `x_m`、`y_m`。
+- `parameters.json`：实际参数、ABCD 矩阵、输入/输出功率、输出像素间距及采样提示。
+
+`SHOW_FIGURE = False` 可关闭弹窗。每次运行覆盖该输出目录中的同名结果；需要保留时修改 `OUTPUT_DIR`。
+
+注意：模型为单色、标量、近轴、理想无限口径薄透镜。FFT 自然采样下输出像素间距随参数改变，矩形图的输出 x/y 间距也可能不同，不能直接按 PNG 的像素尺寸比较物理大小。
+例如 `z1=z2=f` 得到傅里叶面，强度可能集中在很小的中心区域；`z1=z2=2f` 得到等倍率倒像。
+接近但未达到成像条件时可能发生二次相位欠采样，程序会提示；需以相同物理视场、更高采样分辨率比较结果。功率守恒不代表采样已经收敛。
+
+读取原始结果：
+
+```python
+import numpy as np
+data = np.load("outputs/single_lens/result.npz")
+field = data["output_complex_field"]
+intensity = data["output_intensity"]
+phase = data["output_phase"]  # 弧度
+```
+
 ## OL 图 2、3、4 的实验功能
 
 新增 `run_ol_figures.py`：三种传播方法的重建/耗时/质量比较、不同目镜放大率与像差扫描、RGBD 多深度全息图优化与重对焦。原有入口保留。运行 `python run_ol_figures.py --config configs/ol_figures_demo.json --out outputs/ol_demo`，具体输入约定、参数、模块职责与验证方法见 [docs/OL_FIGURES.md](docs/OL_FIGURES.md)。内置数据仅用于合成演示。

@@ -1,5 +1,8 @@
 # Collins 4F Complex-Field Sampler
 
+For a fresh clone, initialize the submodules with `git submodule update --init --recursive`.
+See [Linux server setup](docs/SERVER_SETUP_CN.md) for dependencies and smoke tests.
+
 The CLI now defaults to the corrected `sequential` engine: free space F,
 thin lens, free space 2F, thin lens, free space F. The full fixed grid has an
 8x guard band by default; only exported fields are cropped to a fixed 3x input

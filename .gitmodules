@@ -1,0 +1,7 @@
+[submodule "reference_sources/neural-3d-holography"]
+	path = reference_sources/neural-3d-holography
+	url = https://github.com/computational-imaging/neural-3d-holography.git
+[submodule "NH"]
+	path = NH
+	url = https://github.com/yiqing1218/NH-Collins.git
+	branch = codex/b01-fig2-fig4

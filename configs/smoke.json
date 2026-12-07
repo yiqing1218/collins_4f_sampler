@@ -1,0 +1,31 @@
+{
+  "n": 64,
+  "wavelength_m": 5.32e-07,
+  "pixel_pitch_m": 6.4e-06,
+  "focal_length_m": 0.05,
+  "sample_count": 21,
+  "sampling_grid_mode": "natural",
+  "device": "cpu",
+  "save_raw_complex": true,
+  "save_overview": true,
+  "input_total_power_w": 0.001,
+  "display_percentile": 99.5,
+  "virtual_image": {
+    "enabled": false,
+    "distance_from_lens_m": 0.05,
+    "output_pixel_pitch_m": null
+  },
+  "fourier_aperture": {
+    "enabled": false,
+    "position_z_m": 0.1,
+    "diameter_m": 0.004,
+    "center_x_m": 0.0,
+    "center_y_m": 0.0,
+    "downstream_sampling_mode": "natural"
+  },
+  "asm_comparison": {
+    "enabled": false,
+    "padding_factor": 1,
+    "propagation_model": "exact"
+  }
+}
